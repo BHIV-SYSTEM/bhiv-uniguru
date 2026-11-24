@@ -1,5 +1,8 @@
 """
-Dataset Loader & Normalizer for UniGuru RAG LLM Fine-Tuning.
+Dataset Loader & Normalizer for UniGuru LLM Fine-Tuning.
+Supports:
+1. ChatML format: {"messages": [{"role": ..., "content": ...}, ...]}
+2. Canonical RAG format: {"context": ..., "question": ..., "answer": ...}
 Supports JSON, JSONL, and CSV input formats with strict schema validation.
 """
 from __future__ import annotations
@@ -13,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("uniguru.training.dataset_loader")
 
-REQUIRED_FIELDS = ("context", "question", "answer")
+REQUIRED_RAG_FIELDS = ("context", "question", "answer")
 
 
 class DatasetValidationError(ValueError):
@@ -21,10 +24,10 @@ class DatasetValidationError(ValueError):
     pass
 
 
-def load_raw_dataset(file_path: str | Path) -> List[Dict[str, str]]:
+def load_raw_dataset(file_path: str | Path) -> List[Dict[str, Any]]:
     """
     Load and normalize records from a JSON, JSONL, or CSV file.
-    Each returned item is guaranteed to be a dict with 'context', 'question', 'answer'.
+    Supports both ChatML (messages) and canonical RAG (context/question/answer).
     """
     path = Path(file_path)
     if not path.is_file():
@@ -43,7 +46,7 @@ def load_raw_dataset(file_path: str | Path) -> List[Dict[str, str]]:
         )
 
 
-def _load_json(path: Path) -> List[Dict[str, str]]:
+def _load_json(path: Path) -> List[Dict[str, Any]]:
     try:
         content = path.read_text(encoding="utf-8")
         data = json.loads(content)
@@ -57,7 +60,7 @@ def _load_json(path: Path) -> List[Dict[str, str]]:
     return _validate_and_normalize_records(data, source_name=path.name)
 
 
-def _load_jsonl(path: Path) -> List[Dict[str, str]]:
+def _load_jsonl(path: Path) -> List[Dict[str, Any]]:
     records = []
     with path.open("r", encoding="utf-8") as f:
         for line_num, line in enumerate(f, start=1):
@@ -78,16 +81,15 @@ def _load_jsonl(path: Path) -> List[Dict[str, str]]:
     return _validate_and_normalize_records(records, source_name=path.name)
 
 
-def _load_csv(path: Path) -> List[Dict[str, str]]:
+def _load_csv(path: Path) -> List[Dict[str, Any]]:
     records = []
     with path.open("r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames is None:
             raise DatasetValidationError(f"CSV file is empty or missing headers: {path.name}")
-        
-        # Check required columns (case-insensitive header mapping)
+
         header_map = {col.lower().strip(): col for col in reader.fieldnames if col}
-        missing = [rf for rf in REQUIRED_FIELDS if rf not in header_map]
+        missing = [rf for rf in REQUIRED_RAG_FIELDS if rf not in header_map]
         if missing:
             raise DatasetValidationError(
                 f"CSV {path.name} missing required columns: {missing}. Available: {list(reader.fieldnames)}"
@@ -105,7 +107,7 @@ def _load_csv(path: Path) -> List[Dict[str, str]]:
 
 def _validate_and_normalize_records(
     raw_records: List[Dict[str, Any]], source_name: str
-) -> List[Dict[str, str]]:
+) -> List[Dict[str, Any]]:
     if not raw_records:
         raise DatasetValidationError(f"Dataset {source_name} is empty (0 valid records).")
 
@@ -117,11 +119,30 @@ def _validate_and_normalize_records(
             errors.append(f"Record index {idx}: expected object, got {type(raw).__name__}")
             continue
 
-        # Case-insensitive key lookup
+        # Format A: ChatML ("messages")
+        if "messages" in raw:
+            msgs = raw.get("messages")
+            if not isinstance(msgs, list) or len(msgs) < 2:
+                errors.append(f"Record index {idx}: ChatML 'messages' must have at least 2 turns.")
+                continue
+
+            valid_turns = True
+            for m in msgs:
+                if not isinstance(m, dict) or "role" not in m or "content" not in m:
+                    valid_turns = False
+                    break
+            if not valid_turns:
+                errors.append(f"Record index {idx}: malformed message turn.")
+                continue
+
+            normalized.append(raw)
+            continue
+
+        # Format B: Canonical RAG ("context", "question", "answer")
         lowered = {str(k).lower().strip(): v for k, v in raw.items()}
-        missing = [f for f in REQUIRED_FIELDS if f not in lowered]
+        missing = [f for f in REQUIRED_RAG_FIELDS if f not in lowered]
         if missing:
-            errors.append(f"Record index {idx}: missing required fields {missing}")
+            errors.append(f"Record index {idx}: unrecognized schema (neither ChatML nor RAG). Missing {missing}")
             continue
 
         context = str(lowered.get("context") or "").strip()
@@ -155,13 +176,11 @@ def _validate_and_normalize_records(
 
 
 def split_dataset(
-    records: List[Dict[str, str]],
+    records: List[Dict[str, Any]],
     val_ratio: float = 0.1,
     seed: int = 42,
-) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
-    """
-    Deterministically split records into training and validation sets without leakage.
-    """
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Deterministically split records into training and validation sets without leakage."""
     if not (0.0 <= val_ratio < 1.0):
         raise ValueError(f"val_ratio must be in [0.0, 1.0), got {val_ratio}")
 
@@ -176,4 +195,3 @@ def split_dataset(
     val_set = shuffled[:val_size]
     train_set = shuffled[val_size:]
     return train_set, val_set
-

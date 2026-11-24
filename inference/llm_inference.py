@@ -73,11 +73,7 @@ class RAGInferenceEngine:
             return
 
         env = get_environment_info()
-        if not env["cuda_available"]:
-            raise RuntimeError(
-                "CUDA GPU is required to load 4-bit Qwen 2.5 7B model for inference. "
-                "Development machine does not have a compatible GPU."
-            )
+        device = "cuda" if env["cuda_available"] else "cpu"
 
         if not self.adapter_path.exists():
             raise FileNotFoundError(
@@ -85,21 +81,75 @@ class RAGInferenceEngine:
                 "Please run `python training/llm_trainer.py` to train the adapter first."
             )
 
+        loaded = False
         try:
             from unsloth import FastLanguageModel
-        except ImportError as exc:
-            raise ImportError(
-                "Unsloth is required for inference. Install via `setup_env.bat` or `setup_env_wsl.sh`."
-            ) from exc
+            logger.info(f"Loading adapter via Unsloth from: {self.adapter_path.resolve()}")
+            self.model, self.tokenizer = FastLanguageModel.from_pretrained(
+                model_name=str(self.adapter_path),
+                max_seq_length=self.max_seq_length,
+                dtype=None,
+                load_in_4bit=(device == "cuda"),
+            )
+            FastLanguageModel.for_inference(self.model)
+            loaded = True
+            logger.info("Adapter loaded successfully via Unsloth.")
+        except Exception as unsloth_exc:
+            logger.info(f"Unsloth not active ({unsloth_exc}). Loading via native Transformers + PEFT...")
 
-        logger.info(f"Loading fine-tuned LoRA adapter from: {self.adapter_path.resolve()}")
-        self.model, self.tokenizer = FastLanguageModel.from_pretrained(
-            model_name=str(self.adapter_path),
-            max_seq_length=self.max_seq_length,
-            dtype=None,
-            load_in_4bit=True,
-        )
-        FastLanguageModel.for_inference(self.model)
+        if not loaded:
+            import json
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+            from peft import PeftModel
+
+            # Inspect adapter_config.json for base model
+            cfg_file = self.adapter_path / "adapter_config.json"
+            base_model_name = self.base_model_name
+            if cfg_file.exists():
+                try:
+                    with open(cfg_file, "r", encoding="utf-8") as f:
+                        cfg_data = json.load(f)
+                        base_model_name = cfg_data.get("base_model_name_or_path", base_model_name)
+                except Exception:
+                    pass
+
+            logger.info(f"Loading tokenizer from: {self.adapter_path}...")
+            try:
+                self.tokenizer = AutoTokenizer.from_pretrained(str(self.adapter_path), trust_remote_code=True)
+            except Exception:
+                self.tokenizer = AutoTokenizer.from_pretrained(base_model_name, trust_remote_code=True)
+
+            if self.tokenizer.pad_token is None:
+                self.tokenizer.pad_token = self.tokenizer.eos_token
+
+            model_kwargs = {"trust_remote_code": True}
+            if device == "cuda":
+                supports_bf16 = hasattr(torch.cuda, "is_bf16_supported") and torch.cuda.is_bf16_supported()
+                compute_dtype = torch.bfloat16 if supports_bf16 else torch.float16
+                try:
+                    from transformers import BitsAndBytesConfig
+                    bnb_config = BitsAndBytesConfig(
+                        load_in_4bit=True,
+                        bnb_4bit_compute_dtype=compute_dtype,
+                        bnb_4bit_use_double_quant=True,
+                        bnb_4bit_quant_type="nf4",
+                    )
+                    model_kwargs["quantization_config"] = bnb_config
+                    model_kwargs["device_map"] = "auto"
+                    logger.info(f"Loading base model '{base_model_name}' in 4-bit precision (~5.5GB VRAM)...")
+                except Exception as bnb_exc:
+                    logger.warning(f"BitsAndBytes 4-bit unavailable ({bnb_exc}). Loading in {compute_dtype}...")
+                    model_kwargs["torch_dtype"] = compute_dtype
+                    model_kwargs["device_map"] = "auto"
+            else:
+                model_kwargs["torch_dtype"] = torch.float32
+
+            base_model = AutoModelForCausalLM.from_pretrained(base_model_name, **model_kwargs)
+            logger.info(f"Applying LoRA adapter from: {self.adapter_path}...")
+            self.model = PeftModel.from_pretrained(base_model, str(self.adapter_path))
+            self.model.eval()
+
         self.loaded = True
         logger.info("Fine-tuned model and tokenizer loaded and optimized for inference.")
 
@@ -179,8 +229,8 @@ def main() -> None:
         print("\n" + "=" * 70)
         print(" [INFO] UniGuru Inference Engine Ready.")
         print(f" Development Machine detected: {env.get('python_version', '').split()[0]} on {sys.platform}")
-        print(" A compatible CUDA GPU (RTX 3060 12GB) is required to load 4-bit weights.")
-        print(" To run inference on your training machine:")
+        print(" A compatible CUDA GPU (8GB, 10GB, 12GB+ VRAM) is recommended to load 4-bit weights.")
+        print(" To run inference:")
         print(f"   python inference/llm_inference.py --context '...' --question '...'")
         print("=" * 70 + "\n")
         return

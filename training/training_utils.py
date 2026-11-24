@@ -64,11 +64,12 @@ def get_environment_info() -> Dict[str, Any]:
 
 
 def validate_training_hardware(
-    min_vram_gb: float = 10.5,
+    min_vram_gb: float = 7.5,
     allow_cpu_mock: bool = False,
 ) -> Dict[str, Any]:
     """
     Validate that a compatible NVIDIA GPU with sufficient VRAM is available.
+    Supports GPUs with 8GB, 10GB, 12GB+ VRAM (e.g. RTX 3070, RTX 3080, RTX 3060, RTX 40-series).
     Returns hardware specs dictionary.
     Raises HardwareCompatibilityError if requirements are not met and allow_cpu_mock is False.
     """
@@ -111,8 +112,8 @@ def validate_training_hardware(
             )
         else:
             raise VRAMExhaustionError(
-                f"GPU VRAM ({total_mem_gb:.2f} GB) is below the required {min_vram_gb} GB for 7B QLoRA. "
-                "Target machine must be an RTX 3060 (12GB) or higher."
+                f"GPU VRAM ({total_mem_gb:.2f} GB) is below the required {min_vram_gb:.1f} GB for 7B QLoRA. "
+                "Minimum recommended hardware is an 8GB or 10GB+ NVIDIA GPU."
             )
 
     # Ampere (RTX 3060 is CC 8.6), Ada, and Hopper support BF16 natively

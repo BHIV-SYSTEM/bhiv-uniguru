@@ -48,9 +48,9 @@ training:
   packing: false  # Can make training 5x faster for short sequences
 
 hardware:
-  # RTX 3060 12GB Memory Protection & Recovery
+  # NVIDIA GPU (8GB - 12GB+ VRAM) Memory Protection & Recovery
   target_device: "cuda"
-  min_required_vram_gb: 10.5
+  min_required_vram_gb: 7.5
   fallback_batch_size: 1
   fallback_gradient_accumulation_steps: 8
   mixed_precision_detection: true

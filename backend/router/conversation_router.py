@@ -735,6 +735,19 @@ class ConversationRouter:
             b = str(int(second)) if second.is_integer() else str(second)
             return f"{a} {operator} {b} = **{rendered}**"
 
+        if "pythagor" in lower:
+            return (
+                "The **Pythagorean Theorem** is a fundamental principle in geometry stating that in any right-angled triangle, "
+                "the square of the hypotenuse is equal to the sum of the squares of the other two sides:\n\n"
+                "$$a^2 + b^2 = c^2$$\n\n"
+                "**Components:**\n"
+                "- $a$ and $b$: lengths of the two perpendicular sides (legs)\n"
+                "- $c$: length of the hypotenuse (the longest side, opposite the 90° angle)\n\n"
+                "**Example:**\n"
+                "If $a = 3$ and $b = 4$:\n"
+                "$$c^2 = 3^2 + 4^2 = 9 + 16 = 25 \\implies c = 5$$"
+            )
+
         # ── Programming languages & frameworks ───────────────────────────────
         if "reverse a string" in lower or "reverse string" in lower:
             return (

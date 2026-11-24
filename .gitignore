@@ -64,6 +64,8 @@ checkpoints/
 data/training/*
 !data/training/sample_*
 !data/training/.gitkeep
+!data/training/multidomain_v002/
+!data/training/multidomain_v002/**
 data/validation/*
 !data/validation/sample_*
 !data/validation/.gitkeep

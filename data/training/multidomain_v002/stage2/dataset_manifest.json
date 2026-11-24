@@ -1,0 +1,28 @@
+{
+  "stage": "stage2_multilingual_sanskrit",
+  "timestamp": "2026-11-24T07:14:30Z",
+  "total_train_samples": 128000,
+  "total_val_samples": 2000,
+  "domains": {
+    "samanantar_hindi": 15000,
+    "samanantar_marathi": 10000,
+    "samanantar_bengali": 10000,
+    "samanantar_tamil": 10000,
+    "samanantar_telugu": 10000,
+    "samanantar_gujarati": 8000,
+    "samanantar_kannada": 8000,
+    "samanantar_malayalam": 8000,
+    "samanantar_punjabi": 8000,
+    "samanantar_odia": 8000,
+    "samanantar_assamese": 8000,
+    "sanskrit_itihasa": 0,
+    "sanskrit_saamayik_prose": 15000,
+    "code_stem_replay": 10000
+  },
+  "format": "ChatML (messages: system, user, assistant)",
+  "train_file": "C:\\Users\\PC\\shivam-v\\bhiv-uniguru\\data\\training\\multidomain_v002\\stage2\\train_chatml.jsonl",
+  "val_file": "C:\\Users\\PC\\shivam-v\\bhiv-uniguru\\data\\training\\multidomain_v002\\stage2\\val_chatml.jsonl",
+  "generation_time_seconds": 4.6,
+  "sha256_train": "6e14793e4ecf49275e0cd823e855e68e44dad85e1aeab3673eee60dfaf805d1b",
+  "sha256_val": "f30b90d0ac4eacae30a0558c1ad7b0ccdc5715da87d9c3d33ab4cacc5ff79c60"
+}
