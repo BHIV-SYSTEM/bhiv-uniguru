@@ -8,7 +8,7 @@
 model:
   name_or_path: "Qwen/Qwen2.5-7B-Instruct"
   warm_start_adapter: "models/adapters/qwen2.5-7b-indic-squad-mr-remediated"
-  max_seq_length: 1024            # Optimized from 1536 to keep VRAM <8.0 GB and eliminate PCIe memory thrashing
+  max_seq_length: 2048            # 2048 context length optimized for multi-domain reasoning & coding
   attn_implementation: "sdpa"     # Native PyTorch Scaled Dot-Product Attention for 2x faster attention
   load_in_4bit: true
   bnb_4bit_quant_type: "nf4"
@@ -30,8 +30,8 @@ qlora:
     - "down_proj"
 
 training:
-  per_device_train_batch_size: 1  # 1 sample per forward pass to guarantee VRAM <7.5 GB on RTX 3080
-  gradient_accumulation_steps: 16 # Effective batch size = 16
+  per_device_train_batch_size: 2  # Batch size 2 optimized for RTX 3080
+  gradient_accumulation_steps: 8  # Effective batch size = 16 (2 * 8)
   learning_rate: 0.00008          # 8e-5 warm-start continuation rate
   weight_decay: 0.01
   num_train_epochs: 1
@@ -45,6 +45,7 @@ training:
   optim: "paged_adamw_8bit"
   seed: 3407
   gradient_checkpointing: true
+  dataloader_pin_memory: true
   response_only_loss_masking: true
   assistant_marker: "<|im_start|>assistant\n"
   eos_token: "<|im_end|>"

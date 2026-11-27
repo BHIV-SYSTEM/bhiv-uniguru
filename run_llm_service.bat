@@ -17,8 +17,11 @@ if exist "venv\Scripts\python.exe" (
     set "PYTHON_CMD=python"
 )
 
-:: Model selection: use local fine-tuned adapter if present, otherwise use cached base Qwen 2.5 7B
-if exist "%WEIGHTS_FILE%" (
+:: Model selection: 1. Custom argument, 2. Local fine-tuned adapter, 3. Base Qwen
+if not "%~1"=="" (
+    echo [INFO] Using specified model/checkpoint: %~1
+    set "TARGET_MODEL=%~1"
+) else if exist "%WEIGHTS_FILE%" (
     echo [INFO] Fine-tuned model weights found at: %MODEL_DIR%
     set "TARGET_MODEL=%MODEL_DIR%"
 ) else (

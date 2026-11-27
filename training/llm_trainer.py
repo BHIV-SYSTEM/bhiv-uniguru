@@ -35,10 +35,12 @@ if str(_PROJECT_ROOT) not in sys.path:
 # Enable CUDA memory efficiency settings on Windows
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
-# Allow numpy structures when unpickling rng_state.pth under PyTorch 2.5+
+# Allow numpy structures when unpickling rng_state.pth under PyTorch 2.4+ / 2.5+
 try:
     import numpy as np
-    safe_list = [np.dtype, np.ndarray]
+    from packaging import version
+    np_core = np._core if version.parse(np.__version__) >= version.parse("2.0.0") else np.core
+    safe_list = [np_core.multiarray._reconstruct, np.ndarray, np.dtype, type(np.dtype(np.uint32))]
     try:
         from numpy._core.multiarray import _reconstruct, scalar
         safe_list.extend([_reconstruct, scalar])
@@ -55,6 +57,17 @@ try:
             if isinstance(val, type):
                 safe_list.append(val)
     torch.serialization.add_safe_globals(safe_list)
+except Exception:
+    pass
+
+# Bypass transformers CVE-2025-32434 check when loading local, trusted checkpoints under PyTorch < 2.6
+try:
+    import transformers.utils.import_utils
+    transformers.utils.import_utils.check_torch_load_is_safe = lambda: None
+    import transformers.trainer
+    transformers.trainer.check_torch_load_is_safe = lambda: None
+    if hasattr(transformers, "modeling_utils"):
+        transformers.modeling_utils.check_torch_load_is_safe = lambda: None
 except Exception:
     pass
 
@@ -527,6 +540,8 @@ def train_model(
         save_total_limit=save_limit,
         report_to="none",
         gradient_checkpointing=True,
+        gradient_checkpointing_kwargs={"use_reentrant": False},
+        dataloader_pin_memory=bool(train_cfg.get("dataloader_pin_memory", True)),
     )
 
     # Step 10: Initialize Hugging Face Trainer

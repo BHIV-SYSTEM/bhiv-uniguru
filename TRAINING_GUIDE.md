@@ -52,16 +52,18 @@ Pretrained Qwen 2.5 7B Instruct (unsloth/Qwen2.5-7B-Instruct-bnb-4bit)
 
 ---
 
-## 3. Hardware Requirements
+## 3. Hardware Requirements & Recommended Profiles
 
-| Component | Training Machine Requirement | Development Machine Behavior |
-| :--- | :--- | :--- |
-| **GPU** | NVIDIA GeForce RTX 3060 (or higher) | Any (or integrated / legacy GPU) |
-| **VRAM** | **12 GB VRAM minimum** | 2 GB or CPU-only |
-| **CUDA Driver** | CUDA 12.1+ (NVIDIA Driver >= 530.xx) | None required for validation |
-| **RAM** | 16 GB+ System RAM | 8 GB+ System RAM |
-| **Disk Space** | ~15 GB free for base model + checkpoints | < 100 MB for scripts & config |
-| **Execution** | Full 4-bit QLoRA SFT Training | `--dry-run` and dataset validation only |
+| Component | RTX 3080 Profile (Recommended) | RTX 3060 Baseline | Development Machine Behavior |
+| :--- | :--- | :--- | :--- |
+| **GPU** | NVIDIA GeForce RTX 3080 (10GB / 12GB) | NVIDIA GeForce RTX 3060 (12GB) | Any (or integrated / legacy GPU) |
+| **VRAM** | **10 GB - 12 GB VRAM** | **12 GB VRAM** | 2 GB or CPU-only |
+| **Batch Size** | **`batch_size: 2`** | `batch_size: 1` | N/A |
+| **Grad Accum** | **`grad_accum: 8`** (Effective = 16) | `grad_accum: 16` (Effective = 16) | N/A |
+| **Max Seq Len** | **`2048` tokens** | `1024` tokens | N/A |
+| **CUDA Driver** | CUDA 12.1+ (Driver >= 530.xx) | CUDA 12.1+ (Driver >= 530.xx) | None required for validation |
+| **RAM** | 16 GB+ System RAM | 16 GB+ System RAM | 8 GB+ System RAM |
+| **Disk Space** | ~15 GB free for base + checkpoints | ~15 GB free for base + checkpoints | < 100 MB for scripts & config |
 
 ---
 

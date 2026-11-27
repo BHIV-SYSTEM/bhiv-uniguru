@@ -504,6 +504,38 @@ def build_stage1_dataset(data_root: Path, output_dir: Path, seed: int = 42) -> D
     return manifest
 
 
+def extract_sanskrit_english_pair(row: Any) -> Tuple[str, str]:
+    """
+    Extract `(en, sa)` pair from a parquet/dict row supporting:
+      1. Nested dict under `translation` (keys `en`/`english` and `sa`/`sn`/`sanskrit`).
+      2. JSON-serialized `translation` string.
+      3. Top-level columns (`en`/`sa`, `en`/`sn`, `english`/`sanskrit`).
+    Returns `("", "")` if either side is missing/empty.
+    """
+    trans = row.get("translation") if hasattr(row, "get") else None
+    if isinstance(trans, str):
+        stripped = trans.strip()
+        if stripped.startswith("{"):
+            try:
+                trans = json.loads(stripped)
+            except Exception:
+                trans = None
+
+    if isinstance(trans, dict):
+        en = str(trans.get("en") or trans.get("english") or "").strip()
+        sa = str(trans.get("sa") or trans.get("sn") or trans.get("sanskrit") or "").strip()
+        if en and sa:
+            return en, sa
+
+    if hasattr(row, "get"):
+        en = str(row.get("en") or row.get("english") or "").strip()
+        sa = str(row.get("sa") or row.get("sn") or row.get("sanskrit") or "").strip()
+        if en and sa:
+            return en, sa
+
+    return "", ""
+
+
 def build_stage2_dataset(data_root: Path, output_dir: Path, seed: int = 42) -> Dict[str, Any]:
     """Execute complete Workstream B (Stage 2) Multilingual & Sanskrit data preparation."""
     t0 = time.time()
@@ -581,16 +613,13 @@ def build_stage2_dataset(data_root: Path, output_dir: Path, seed: int = 42) -> D
             df = pd.read_parquet(itihasa_path)
             c = 0
             for _, row in df.iterrows():
-                trans = row.get("translation", {})
-                if isinstance(trans, dict):
-                    en = str(trans.get("en", "")).strip()
-                    sa = str(trans.get("sa", "")).strip()
-                    if en and sa:
-                        user_text = f"Translate the following classical Sanskrit passage into English:\n\n{sa}"
-                        f_out.write(json.dumps(make_chatml(user_text, en, TRANSLATION_SYSTEM_PROMPT), ensure_ascii=False) + "\n")
-                        c += 1
-                        if c >= 15000:
-                            break
+                en, sa = extract_sanskrit_english_pair(row)
+                if en and sa:
+                    user_text = f"Translate the following classical Sanskrit passage into English:\n\n{sa}"
+                    f_out.write(json.dumps(make_chatml(user_text, en, TRANSLATION_SYSTEM_PROMPT), ensure_ascii=False) + "\n")
+                    c += 1
+                    if c >= 15000:
+                        break
             domain_counts["sanskrit_itihasa"] = c
             total_written += c
 
@@ -600,16 +629,13 @@ def build_stage2_dataset(data_root: Path, output_dir: Path, seed: int = 42) -> D
             df = pd.read_parquet(saamayik_path)
             c = 0
             for _, row in df.iterrows():
-                trans = row.get("translation", {})
-                if isinstance(trans, dict):
-                    en = str(trans.get("en", "")).strip()
-                    sa = str(trans.get("sa", "")).strip()
-                    if en and sa:
-                        user_text = f"Translate the following Sanskrit prose to English:\n\n{sa}"
-                        f_out.write(json.dumps(make_chatml(user_text, en, TRANSLATION_SYSTEM_PROMPT), ensure_ascii=False) + "\n")
-                        c += 1
-                        if c >= 15000:
-                            break
+                en, sa = extract_sanskrit_english_pair(row)
+                if en and sa:
+                    user_text = f"Translate the following Sanskrit prose to English:\n\n{sa}"
+                    f_out.write(json.dumps(make_chatml(user_text, en, TRANSLATION_SYSTEM_PROMPT), ensure_ascii=False) + "\n")
+                    c += 1
+                    if c >= 15000:
+                        break
             domain_counts["sanskrit_saamayik_prose"] = c
             total_written += c
 

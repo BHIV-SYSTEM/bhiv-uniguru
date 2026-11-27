@@ -42,9 +42,9 @@ echo.
 
 %PYTHON_EXE% training\llm_trainer.py ^
     --config config\llm_training_multidomain.yaml ^
-    --batch-size 1 ^
-    --gradient-accumulation-steps 16 ^
-    --max-seq-length 1024 ^
+    --batch-size 2 ^
+    --gradient-accumulation-steps 8 ^
+    --max-seq-length 2048 ^
     --save-steps 50 ^
     %RESUME_ARG%
 
