@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import uniguru from "../assets/uni-logo.png";
 import userimage from "../assets/userimage.png";
 import guruLogo from "../assets/guru.png";
+import SafeImage from "./SafeImage";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 // import { useAuth } from "../context/AuthContext";
 import {
@@ -25,6 +26,7 @@ import { createCustomGuru } from "../helpers/api-communicator";
 import toast from "react-hot-toast";
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
+import { ChevronDown } from "lucide-react";
 
 interface NavbarProps {
   onLogout: () => void;
@@ -50,6 +52,7 @@ const Navbar: React.FC<NavbarProps> = ({
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [guruMenuOpen, setGuruMenuOpen] = useState(false);
 
   // Mobile sidebar states (only used on mobile)
   const [activeSection, setActiveSection] = useState<'gurus' | 'chats'>('gurus');
@@ -134,6 +137,7 @@ const Navbar: React.FC<NavbarProps> = ({
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
   const langRef = useRef<HTMLDivElement>(null);
+  const guruRef = useRef<HTMLDivElement>(null);
 
   // Handle guru creation
   const handleCreateGuru = async () => {
@@ -241,21 +245,32 @@ const Navbar: React.FC<NavbarProps> = ({
     };
   }, [userDropdownOpen, mobileMenuOpen]);
 
-  // Close language dropdown on outside click
+  // Close language and guru dropdowns on outside click or Escape
   useEffect(() => {
     const handler = (event: MouseEvent | TouchEvent) => {
       const target = event.target as Node;
       if (langMenuOpen && langRef.current && !langRef.current.contains(target)) {
         setLangMenuOpen(false);
       }
+      if (guruMenuOpen && guruRef.current && !guruRef.current.contains(target)) {
+        setGuruMenuOpen(false);
+      }
+    };
+    const keyHandler = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (guruMenuOpen) setGuruMenuOpen(false);
+        if (langMenuOpen) setLangMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handler);
     document.addEventListener('touchstart', handler);
+    document.addEventListener('keydown', keyHandler);
     return () => {
       document.removeEventListener('mousedown', handler);
       document.removeEventListener('touchstart', handler);
+      document.removeEventListener('keydown', keyHandler);
     };
-  }, [langMenuOpen]);
+  }, [langMenuOpen, guruMenuOpen]);
 
   // Listen for Create Guru trigger from chat area (mobile)
   useEffect(() => {
@@ -304,7 +319,109 @@ const Navbar: React.FC<NavbarProps> = ({
             </div>
 
             {/* Desktop Auth Section - Extreme Right */}
-            <div className="hidden md:flex items-center space-x-4">
+            <div className="hidden md:flex items-center space-x-3 lg:space-x-4">
+              {/* Seamless Borderless Guru Selector (left of Language option) */}
+              {selectedGuru && location.pathname.startsWith("/chat") && (
+                <div ref={guruRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setGuruMenuOpen((o) => !o)}
+                    aria-expanded={guruMenuOpen}
+                    aria-haspopup="true"
+                    title={selectedGuru.name}
+                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-transparent border-0 shadow-none text-gray-200 hover:text-white hover:bg-white/[0.06] cursor-pointer transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-purple-400/50 max-w-[200px] lg:max-w-[260px]"
+                  >
+                    <SafeImage
+                      src={guruLogo}
+                      alt=""
+                      fallbackType="guru"
+                      className="w-6 h-6 sm:w-7 sm:h-7 rounded-full object-contain flex-shrink-0 overflow-hidden"
+                    />
+                    <span className="text-sm font-medium truncate">
+                      {selectedGuru.name}
+                    </span>
+                    <span
+                      className="w-2 h-2 rounded-full bg-emerald-400 flex-shrink-0"
+                      aria-label="Active"
+                    />
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-gray-400 flex-shrink-0 transition-transform duration-150 ${
+                        guruMenuOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {guruMenuOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Selected Guru details"
+                      className="absolute right-0 mt-2 w-72 bg-gray-900/95 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl p-3.5 z-50"
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="w-9 h-9 rounded-full bg-purple-600/25 flex items-center justify-center flex-shrink-0">
+                          <SafeImage src={guruLogo} alt="" fallbackType="guru" className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-semibold text-white break-words">
+                              {selectedGuru.name}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-full flex-shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                              Active
+                            </span>
+                          </div>
+                          {selectedGuru.subject && (
+                            <p className="text-xs text-purple-300/90 mt-0.5 break-words">
+                              {selectedGuru.subject}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {selectedGuru.description && (
+                        <p className="mt-2.5 pt-2.5 border-t border-white/10 text-xs text-gray-300 leading-relaxed break-words">
+                          {selectedGuru.description}
+                        </p>
+                      )}
+
+                      {gurus.length > 1 && (
+                        <div className="mt-2.5 pt-2.5 border-t border-white/10">
+                          <div className="text-[11px] uppercase tracking-wider text-gray-400 mb-1.5">
+                            Switch Guru
+                          </div>
+                          <div className="max-h-40 overflow-y-auto space-y-1">
+                            {gurus.map((g) => {
+                              const isCurrent = g.id === selectedGuru.id;
+                              return (
+                                <button
+                                  key={g.id}
+                                  type="button"
+                                  onClick={() => {
+                                    selectGuru(g);
+                                    setGuruMenuOpen(false);
+                                  }}
+                                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                                    isCurrent
+                                      ? "bg-purple-500/20 text-white font-medium"
+                                      : "text-gray-300 hover:bg-white/5 hover:text-white"
+                                  }`}
+                                >
+                                  <span className="truncate">{g.name}</span>
+                                  {isCurrent && (
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 flex-shrink-0 ml-2" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Language Dropdown */}
               <div ref={langRef} className="relative">
                 <button
@@ -389,9 +506,10 @@ const Navbar: React.FC<NavbarProps> = ({
                         onClick={toggleUserDropdown}
                         className="flex items-center space-x-2 p-1 rounded-full hover:bg-gray-800/50 transition-colors"
                       >
-                        <img
+                        <SafeImage
                           src={userimage}
                           alt="User Avatar"
+                          fallbackType="user"
                           className="w-8 h-8 rounded-full object-cover border-2 border-gray-600"
                         />
                       </button>

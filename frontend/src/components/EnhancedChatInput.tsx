@@ -602,21 +602,15 @@ const EnhancedChatInput: React.FC<EnhancedChatInputProps> = ({
       )}
 
       {/* Chat Input Container */}
-      <div className="flex items-center w-full">
+      <div className="flex items-center w-full gap-2 sm:gap-3">
         <div
         ref={containerRef}
-        className={`enhanced-chat-input flex items-center w-full transition-all duration-300 rounded-2xl sm:rounded-3xl ${isTyping ? 'typing-animation' : ''} ${isDragOver ? 'drag-over' : ''}`}
-        style={{
-          background: 'transparent',
-          border: '2px solid transparent',
-          backgroundImage: charCount > maxChars * 0.9
-            ? 'linear-gradient(transparent, transparent), linear-gradient(135deg, #fbbf24, #f59e0b, #d97706)'
-            : isDragOver
-            ? 'linear-gradient(rgba(0,0,0,0.15), rgba(0,0,0,0.15)), linear-gradient(135deg, rgba(168, 85, 247, 0.3), rgba(124, 58, 237, 0.2), rgba(139, 92, 246, 0.25))'
-            : 'linear-gradient(rgba(0,0,0,0.1), rgba(0,0,0,0.1)), linear-gradient(135deg, rgba(139, 92, 246, 0.2), rgba(124, 58, 237, 0.15), rgba(168, 85, 247, 0.1))',
-          backgroundOrigin: 'border-box',
-          backgroundClip: 'content-box, border-box',
-        }}
+        className={`enhanced-chat-input uniguru-glass-composer flex items-center w-full rounded-2xl sm:rounded-3xl ${isTyping ? 'typing-animation' : ''} ${isDragOver ? 'drag-over ring-2 ring-purple-400/50' : ''}`}
+        style={
+          charCount > maxChars * 0.9
+            ? { borderColor: 'rgba(245, 158, 11, 0.6)' }
+            : undefined
+        }
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
@@ -750,35 +744,38 @@ const EnhancedChatInput: React.FC<EnhancedChatInputProps> = ({
               style={{ fontSize: window.innerWidth < 640 ? '14px' : '16px' }}
             />
           </button>
+
+          {/* Integrated Send button inside composer */}
+          <BubblyButton
+            onClick={onSendMessage}
+            variant="primary"
+            className="ml-1.5 sm:ml-2 send-button flex items-center justify-center transition-all duration-200 touch-target flex-shrink-0 hover:brightness-110 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/70 disabled:opacity-45 disabled:cursor-not-allowed"
+            disabled={!message.trim() && attachments.length === 0}
+            aria-label="Send message"
+            style={{
+              width: window.innerWidth < 640 ? '36px' : '40px',
+              height: window.innerWidth < 640 ? '36px' : '40px',
+              borderRadius: '50%',
+              background: (message.trim() || attachments.length > 0)
+                ? 'linear-gradient(135deg, #7c3aed 0%, #6366f1 55%, #0891b2 100%)'
+                : 'rgba(75, 85, 99, 0.45)',
+              border: (message.trim() || attachments.length > 0)
+                ? '1px solid rgba(196, 181, 253, 0.35)'
+                : '1px solid rgba(156, 163, 175, 0.2)',
+              boxShadow: (message.trim() || attachments.length > 0)
+                ? '0 4px 12px rgba(124, 58, 237, 0.32)'
+                : 'none',
+            }}
+          >
+            <FontAwesomeIcon
+              className={`transition-all duration-200 ${
+                (message.trim() || attachments.length > 0) ? 'text-white text-sm sm:text-base' : 'text-gray-400 text-xs sm:text-sm'
+              }`}
+              icon={faArrowUp}
+            />
+          </BubblyButton>
         </div>
       </div>
-
-      {/* Send button */}
-      <BubblyButton
-        onClick={onSendMessage}
-        variant="primary"
-        className="ml-2 sm:ml-3 send-button flex items-center justify-center transition-all duration-300 touch-target"
-        disabled={!message.trim() && attachments.length === 0}
-        style={{
-          width: window.innerWidth < 640 ? '44px' : '48px',
-          height: window.innerWidth < 640 ? '44px' : '48px',
-          borderRadius: '50%',
-          background: (message.trim() || attachments.length > 0)
-            ? 'linear-gradient(135deg, #61ACEF, #9987ED, #B679E1, #9791DB, #74BDCC, #59D2BF)'
-            : 'linear-gradient(135deg, #4B5563, #6B7280)',
-          boxShadow: (message.trim() || attachments.length > 0)
-            ? '0 2px 8px rgba(139, 92, 246, 0.15), 0 0 12px rgba(124, 58, 237, 0.1)'
-            : '0 1px 4px rgba(75, 85, 99, 0.2)',
-          transform: (message.trim() || attachments.length > 0) ? 'scale(1)' : 'scale(0.95)',
-        }}
-      >
-        <FontAwesomeIcon
-          className={`transition-all duration-300 ${
-            (message.trim() || attachments.length > 0) ? 'text-white text-base sm:text-lg' : 'text-gray-400 text-sm sm:text-base'
-          }`}
-          icon={faArrowUp}
-        />
-      </BubblyButton>
 
       {/* Voice listening indicator and typing/stats */}
       <div className="absolute -top-6 sm:-top-8 left-2 sm:left-4 right-2 sm:right-4 flex justify-between items-center">

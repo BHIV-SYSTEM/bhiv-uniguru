@@ -123,14 +123,12 @@ const ChatPage: React.FC<ChatPageProps> = ({ onCreateNewChat, isCreatingChat }) 
     <div className="relative h-screen overflow-hidden">
       {/* Main Chat Layout */}
       <div className="flex h-screen relative z-10 pt-16 overflow-hidden">
-        {/* Left Sidebar - Hidden on mobile, visible on larger screens */}
-        <div className="hidden lg:block">
-          <LeftSidebar onCreateNewChat={handleCreateNewChat} isCreatingChat={actualIsCreatingChat} />
-        </div>
+        {/* Left Sidebar - Flex push on desktop (lg+), overlay drawer on tablet/mobile */}
+        <LeftSidebar onCreateNewChat={handleCreateNewChat} isCreatingChat={actualIsCreatingChat} />
 
-        {/* Main Chat Area - Centered and wider */}
-        <div className="flex-1 flex justify-center items-stretch overflow-hidden">
-          <div className="w-full max-w-7xl flex flex-col overflow-hidden mx-auto">
+        {/* Main Chat Area - Dynamically shifts and resizes when desktop sidebar opens/closes */}
+        <div className="flex-1 min-w-0 flex justify-center items-stretch overflow-hidden transition-all duration-300 ease-in-out">
+          <div className="w-full max-w-6xl flex flex-col overflow-hidden mx-auto">
             {/* Onboarding - Show when no guru is selected and onboarding not dismissed */}
             {!selectedGuru && showOnboarding && gurus.length === 0 && (
               <GuruOnboarding onComplete={handleOnboardingComplete} />
