@@ -22,11 +22,19 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# Ensure backend and project root directories are in sys.path
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+_PROJECT_ROOT = _BACKEND_DIR.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 # Load .env file at module import time
-_env_path = Path(__file__).parent.parent / ".env"
+_env_path = _BACKEND_DIR / ".env"
 if _env_path.exists():
     load_dotenv(_env_path)
     print(f"[OK] Loaded environment from: {_env_path}")
@@ -249,6 +257,75 @@ _metrics_collector = _MetricsCollector.get_instance() if _OBS_AVAILABLE else Non
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _merge_conversation_history(
+    chat: Optional[Dict[str, Any]],
+    request_body: Dict[str, Any],
+    exclude_last: bool = False,
+) -> List[Dict[str, Any]]:
+    """Build ordered conversation history from stored chat messages, falling back to request context."""
+    chat_msgs = list(chat.get("messages", [])) if chat else []
+    if exclude_last and chat_msgs:
+        chat_msgs = chat_msgs[:-1]
+    if chat_msgs:
+        return chat_msgs
+
+    raw_ctx = request_body.get("context")
+    if not isinstance(raw_ctx, list):
+        return []
+    normalized: List[Dict[str, Any]] = []
+    for item in raw_ctx[-12:]:
+        if not isinstance(item, dict):
+            continue
+        content = str(item.get("content") or item.get("text") or "").strip()
+        if not content:
+            continue
+        sender_raw = str(item.get("sender") or item.get("role") or "user").strip().lower()
+        sender = "user" if sender_raw == "user" else "bot"
+        normalized.append({
+            "sender": sender,
+            "content": content,
+            "timestamp": str(item.get("timestamp") or _utc_now_iso()),
+        })
+    return normalized
+
+
+_INTERNAL_DIAGNOSTIC_KEYS = (
+    "trace_id",
+    "confidence_breakdown",
+    "consensus_analysis",
+    "retrieval_truth_payload",
+    "interpretation_payload",
+    "truth_interpretation_link",
+    "semantic_memory",
+    "multi_hop_traversal",
+    "matched_signals",
+    "rejected_signals",
+    "semantic_path",
+    "downstream_execution",
+    "bucket_proof",
+    "output_contract",
+    "retrieval_trace",
+)
+
+
+def _is_debug_diagnostics_requested(raw_request: Request, request_body: Optional[Dict[str, Any]] = None) -> bool:
+    header_val = str(raw_request.headers.get("X-UniGuru-Debug") or "").strip().lower()
+    if header_val in {"1", "true", "yes", "on"}:
+        return True
+    if request_body and str(request_body.get("debug") or "").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    return False
+
+
+def _filter_user_facing_metadata(
+    full_metadata: Dict[str, Any],
+    include_diagnostics: bool = False,
+) -> Dict[str, Any]:
+    if include_diagnostics:
+        return dict(full_metadata)
+    return {k: v for k, v in full_metadata.items() if k not in _INTERNAL_DIAGNOSTIC_KEYS}
 
 
 def _serialize_chat_session(chat: Dict[str, Any], include_messages: bool = False) -> Dict[str, Any]:
@@ -1719,6 +1796,11 @@ async def chat_upload_file(
 ):
     user_id = _require_user_identity(raw_request)["id"]
     chat_id = (chatId or "").strip()
+    if chat_id:
+        with _CHAT_LOCK:
+            existing_chat = _CHAT_SESSIONS.get(chat_id)
+            if existing_chat and existing_chat.get("userId") != user_id:
+                raise HTTPException(status_code=403, detail="Forbidden: session belongs to another user")
     if not chat_id:
         user_gurus = guru_storage.get_user_gurus(user_id)
         guru_id = user_gurus[0].id if user_gurus else guru_storage.create_guru(
@@ -1730,16 +1812,29 @@ async def chat_upload_file(
         created = chat_create({"guruId": guru_id, "title": f"Doc: {file.filename[:30]}", "userId": user_id}, raw_request)
         chat_id = created["chat"]["id"]
 
-    temp_dir = Path("backend/data/uploaded_docs") / chat_id
+    from backend.retrieval.document_rag_manager import UPLOAD_DOCS_DIR, get_document_rag_manager
+    temp_dir = UPLOAD_DOCS_DIR / chat_id
     temp_dir.mkdir(parents=True, exist_ok=True)
     temp_path = temp_dir / file.filename
     content = await file.read()
     with open(temp_path, "wb") as buffer:
         buffer.write(content)
 
-    from backend.retrieval.document_rag_manager import get_document_rag_manager
     mgr = get_document_rag_manager()
-    doc_record = mgr.process_and_index_file(temp_path, session_id=chat_id, custom_file_name=file.filename)
+    try:
+        doc_record = mgr.process_and_index_file(
+            temp_path,
+            session_id=chat_id,
+            custom_file_name=file.filename,
+            user_id=user_id,
+            allow_anonymous_default=False,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
     with _CHAT_LOCK:
         chat = _CHAT_SESSIONS.get(chat_id)
@@ -1800,6 +1895,9 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
     message = str(request_body.get("message") or "").strip()
     chatbot_id = str(request_body.get("chatbotId") or "").strip()
     user_id = _require_user_identity(raw_request)["id"]
+    supplied_uid = request_body.get("userId") or request_body.get("user_id")
+    if supplied_uid and str(supplied_uid).strip() != user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: user identity mismatch")
     chat_id = str(request_body.get("chatId") or "").strip()
     if not message:
         raise HTTPException(status_code=400, detail="message is required")
@@ -1843,7 +1941,12 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
             att_name = att.get("name") or att.get("file_name") or f"doc_{int(time.time())}.txt"
             att_content = att.get("content") or att.get("text")
             if att_content and isinstance(att_content, str) and len(att_content.strip()) > 10:
-                doc_rag_manager.index_raw_text(raw_text=att_content, file_name=att_name, session_id=chat_id)
+                try:
+                    doc_rag_manager.index_raw_text(raw_text=att_content, file_name=att_name, session_id=chat_id, user_id=user_id)
+                except PermissionError as exc:
+                    raise HTTPException(status_code=403, detail=str(exc))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc))
 
     # 2. Check if message contains client-extracted document text [PDF: ...], [Document: ...], [File: ...]
     doc_match = re.search(r"\[(?:PDF|Document|File|Image):\s*([^\]]+)\]\s*\n([\s\S]+)", message)
@@ -1852,7 +1955,12 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         extracted_fname = doc_match.group(1).strip()
         extracted_body = doc_match.group(2).strip()
         if len(extracted_body) > 10:
-            doc_rag_manager.index_raw_text(raw_text=extracted_body, file_name=extracted_fname, session_id=chat_id)
+            try:
+                doc_rag_manager.index_raw_text(raw_text=extracted_body, file_name=extracted_fname, session_id=chat_id, user_id=user_id)
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         effective_message = message[:doc_match.start()].strip()
         if not effective_message:
             effective_message = "give me a summary of this document"
@@ -1868,64 +1976,37 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         chat["lastActivity"] = _utc_now_iso()
         _CHAT_SESSIONS[chat_id] = chat
 
-    # 3. Check if query should be answered via Document-Scoped RAG
-    is_document_query = False
-    if doc_rag_manager.has_session_documents(chat_id):
-        summary_regex = r"\b(?:summary|summarize|overview|gist|recap|what is this document about|give me (?:a |the )?summary)\b"
-        doc_ref_regex = r"\b(?:document|this file|the file|the text|chapter|section|provided|uploaded|attached|mentioned|passage|from the document|important concepts|key concepts)\b"
-        if re.search(summary_regex, clean_query, re.IGNORECASE) or re.search(doc_ref_regex, clean_query, re.IGNORECASE):
-            is_document_query = True
-        else:
-            top_chunks = doc_rag_manager.retrieve_chunks(clean_query, chat_id, top_k=1)
-            if top_chunks and top_chunks[0]["score"] >= 0.42:
-                is_document_query = True
+    session_docs = doc_rag_manager.get_session_documents(chat_id)
+    active_doc_ids = [d.document_id for d in session_docs if d.user_id == user_id]
+    has_session_docs = bool(active_doc_ids)
 
     try:
         trace_id = f"chat_{chat_id}_{uuid.uuid5(uuid.NAMESPACE_URL, clean_query).hex[:12]}"
         adapted = language_adapter.normalize_query(clean_query)
 
-        if is_document_query:
-            doc_res = doc_rag_manager.answer_document_query(
-                query=clean_query,
-                session_id=chat_id,
-                target_language=adapted.target_language,
-            )
-            answer = doc_res["answer"]
-            v_status = doc_res["verification_status"]
-            retrieved_chunks = doc_res.get("retrieved_chunks", [])
-            citations = doc_res.get("citations", [])
-            confidence = doc_res.get("confidence", 0.95)
-            source_type = doc_res.get("source_type", "uploaded_document")
-            router_response = {
-                "answer": answer,
-                "verification_status": v_status,
-                "source_type": source_type,
-                "verified": v_status == "VERIFIED",
-                "retrieved_evidence": bool(retrieved_chunks),
-                "retrieval_performed": True,
-                "confidence": confidence,
-                "retrieved_chunks": retrieved_chunks,
-                "citations": citations,
-                "trace_id": trace_id,
-            }
-        else:
-            router_response = conversation_router.route_query(
-                query=adapted.normalized_query,
-                context={
-                    "caller": user_id,
-                    "user_id": user_id,
-                    "session_id": chat_id,
-                    "source_language": adapted.source_language,
-                    "target_language": adapted.target_language,
-                    "allow_web": False,
-                },
-            )
-            router_response = language_adapter.localize_response(
-                router_response,
-                source_language=adapted.source_language,
-                target_language=adapted.target_language,
-            )
-            answer = str(router_response.get("answer") or "I could not generate a response.")
+        # Route ALL conversational and document requests through ConversationRouter -> CentralOrchestrator
+        history_messages = _merge_conversation_history(chat, request_body, exclude_last=True)
+        router_response = conversation_router.route_query(
+            query=adapted.normalized_query,
+            context={
+                "caller": user_id,
+                "user_id": user_id,
+                "session_id": chat_id,
+                "source_language": adapted.source_language,
+                "target_language": adapted.target_language,
+                "allow_web": False,
+                "conversation_history": history_messages,
+                "has_session_documents": has_session_docs,
+                "active_document_ids": active_doc_ids,
+                "document_only": bool(request_body.get("documentOnly")),
+            },
+        )
+        router_response = language_adapter.localize_response(
+            router_response,
+            source_language=adapted.source_language,
+            target_language=adapted.target_language,
+        )
+        answer = str(router_response.get("answer") or "I could not generate a response.")
     except Exception as exc:
         logger.exception("chat_new ask pipeline failed: %s", exc)
         router_response = {}
@@ -1935,13 +2016,15 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         "retrieved_chunks": router_response.get("retrieved_chunks") or [],
         "trace_id": router_response.get("trace_id") or trace_id,
         "verification_status": router_response.get("verification_status"),
-        "source_type": router_response.get("source_type") or ("uploaded_document" if is_document_query else "unknown"),
+        "claim_status": router_response.get("claim_status"),
+        "source_type": router_response.get("source_type") or ("uploaded_document" if has_session_docs else "unknown"),
         "verified": router_response.get("verified"),
         "retrieved_evidence": router_response.get("retrieved_evidence"),
         "retrieval_performed": router_response.get("retrieval_performed"),
-        "confidence": router_response.get("confidence") or 0.95,
+        "confidence": router_response.get("confidence") if router_response.get("confidence") is not None else 0.95,
         "confidence_breakdown": router_response.get("confidence_breakdown") or {"overall": router_response.get("confidence") or 0.95},
         "citations": router_response.get("citations", []),
+        "structured_citations": router_response.get("structured_citations", []),
         "consensus_analysis": router_response.get("consensus_analysis"),
         "retrieval_truth_payload": router_response.get("retrieval_truth_payload"),
         "interpretation_payload": router_response.get("interpretation_payload"),
@@ -1964,14 +2047,97 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         _CHAT_SESSIONS[chat_id] = chat
         serialized_chat = _serialize_chat_session(chat, include_messages=False)
 
+    include_diagnostics = _is_debug_diagnostics_requested(raw_request, request_body)
+    user_facing_metadata = _filter_user_facing_metadata(ai_metadata, include_diagnostics=include_diagnostics)
+
     return {
         "chat": serialized_chat,
         "aiResponse": {
             "content": answer,
-            "metadata": ai_metadata,
+            "metadata": user_facing_metadata,
             "vaani_audio": None,
         },
     }
+
+
+@app.post("/chat/stream", tags=["Chat"], summary="Stream Evidence-Grounded Chat Response (SSE)")
+def chat_stream(request_body: Dict[str, Any], raw_request: Request) -> StreamingResponse:
+    """SSE streaming endpoint delivering token chunks followed by verified citations & metadata."""
+    message = str(request_body.get("message") or "").strip()
+    user_id = _require_user_identity(raw_request)["id"]
+    supplied_uid = request_body.get("userId") or request_body.get("user_id")
+    if supplied_uid and str(supplied_uid).strip() != user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: user identity mismatch")
+    chat_id = str(request_body.get("chatId") or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="message is required")
+
+    with _CHAT_LOCK:
+        chat = _CHAT_SESSIONS.get(chat_id) if chat_id else None
+        if chat and chat.get("userId") != user_id:
+            raise HTTPException(status_code=403, detail="Forbidden: session belongs to another user")
+    if not chat:
+        created = chat_create({"title": message[:48], "userId": user_id}, raw_request)
+        chat_id = created["chat"]["id"]
+        with _CHAT_LOCK:
+            chat = _CHAT_SESSIONS[chat_id]
+
+    def _event_generator():
+        try:
+            from backend.retrieval.document_rag_manager import get_document_rag_manager
+            mgr = get_document_rag_manager()
+            docs = mgr.get_session_documents(chat_id)
+            active_doc_ids = [d.document_id for d in docs if d.user_id == user_id]
+            history_messages = _merge_conversation_history(chat, request_body, exclude_last=False)
+
+            router_response = conversation_router.route_query(
+                query=message,
+                context={
+                    "caller": user_id,
+                    "user_id": user_id,
+                    "session_id": chat_id,
+                    "allow_web": False,
+                    "conversation_history": history_messages,
+                    "has_session_documents": bool(active_doc_ids),
+                    "active_document_ids": active_doc_ids,
+                },
+            )
+            answer = str(router_response.get("answer") or "")
+            if not answer.strip():
+                yield f"data: {json.dumps({'type': 'error', 'error': 'Empty generation output'})}\n\n"
+                return
+
+            # Stream token/word chunks
+            words = answer.split(" ")
+            for i in range(0, len(words), 4):
+                chunk_str = " ".join(words[i : i + 4]) + (" " if i + 4 < len(words) else "")
+                yield f"data: {json.dumps({'type': 'token', 'content': chunk_str})}\n\n"
+
+            final_meta = {
+                "verification_status": router_response.get("verification_status"),
+                "claim_status": router_response.get("claim_status"),
+                "citations": router_response.get("citations", []),
+                "structured_citations": router_response.get("structured_citations", []),
+                "retrieved_chunks": router_response.get("retrieved_chunks", []),
+                "confidence": router_response.get("confidence", 0.0),
+                "verified": router_response.get("verified", False),
+            }
+            # Persist complete conversation turn only after successful verification
+            with _CHAT_LOCK:
+                c_obj = _CHAT_SESSIONS.get(chat_id)
+                if c_obj is not None:
+                    c_obj["messages"].append({"sender": "user", "content": message, "timestamp": _utc_now_iso()})
+                    c_obj["messages"].append({"sender": "bot", "content": answer, "timestamp": _utc_now_iso(), "metadata": final_meta})
+                    c_obj["lastActivity"] = _utc_now_iso()
+
+            include_diagnostics = _is_debug_diagnostics_requested(raw_request, request_body)
+            stream_meta = _filter_user_facing_metadata(final_meta, include_diagnostics=include_diagnostics)
+            yield f"data: {json.dumps({'type': 'done', 'chatId': chat_id, 'answer': answer, 'metadata': stream_meta})}\n\n"
+        except Exception as exc:
+            logger.exception("chat_stream failed: %s", exc)
+            yield f"data: {json.dumps({'type': 'error', 'error': 'Streaming generation failed'})}\n\n"
+
+    return StreamingResponse(_event_generator(), media_type="text/event-stream")
 
 def _send_password_reset_email(email: str, token: str) -> None:
     """Send a password reset link using configured SMTP credentials."""
