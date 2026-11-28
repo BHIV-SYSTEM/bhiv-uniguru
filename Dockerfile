@@ -20,7 +20,12 @@ RUN python -m pip install --upgrade pip && \
 
 COPY . /app
 
-RUN python /app/backend/scripts/build_rag_index.py
+RUN python /app/backend/scripts/build_rag_index.py && \
+    groupadd -r appgroup && useradd -r -g appgroup -d /app -s /sbin/nologin appuser && \
+    mkdir -p /var/lib/uniguru /app/backend/logs /app/backend/data/uploaded_docs && \
+    chown -R appuser:appgroup /app /var/lib/uniguru
+
+USER appuser
 
 EXPOSE 8000
 
