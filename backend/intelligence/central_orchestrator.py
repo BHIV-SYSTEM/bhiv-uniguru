@@ -15,12 +15,15 @@ import json
 import logging
 import os
 import re
+import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlparse, urlunparse
 
 import requests
 
 from backend.intelligence.orchestration_contract import (
+    ClaimSupportStatus,
     ConversationContext,
     ConversationTurn,
     EvidenceItem,
@@ -33,7 +36,6 @@ from backend.intelligence.orchestration_contract import (
     VerificationDecision,
     VerificationStatus,
 )
-from backend.intelligence.tools.base_tool import BaseCapabilityTool
 from backend.intelligence.tools.tool_registry import CapabilityToolRegistry, get_tool_registry
 from backend.intelligence.verifier import IntelligenceVerifier
 try:
@@ -56,12 +58,49 @@ except ImportError:
 logger = logging.getLogger("uniguru.intelligence.central_orchestrator")
 
 
+def _safe_int_env(name: str, default: int, min_val: int, max_val: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return max(min_val, min(max_val, int(str(raw).strip())))
+    except ValueError:
+        logger.warning("Invalid integer for %s=%r; using default %d", name, raw, default)
+        return default
+
+
+def _safe_float_env(name: str, default: float, min_val: float, max_val: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return max(min_val, min(max_val, float(str(raw).strip())))
+    except ValueError:
+        logger.warning("Invalid float for %s=%r; using default %.2f", name, raw, default)
+        return default
+
+
+def _redact_url(url: str) -> str:
+    try:
+        parsed = urlparse(url)
+        if parsed.username or parsed.password:
+            netloc = parsed.hostname or ""
+            if parsed.port:
+                netloc = f"{netloc}:{parsed.port}"
+            return urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
+        return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+    except Exception:
+        return "<redacted_url>"
+
+
 class CentralOrchestrator:
     """Central intelligence orchestrator driven by Qwen 2.5 7B."""
 
     _instance: Optional["CentralOrchestrator"] = None
+    _instance_lock: threading.Lock = threading.Lock()
     MAX_TOOL_CALLS_PER_REQUEST: int = 5
     MAX_HISTORY_TOKENS: int = 1500
+    _VALID_INTENTS: Dict[str, IntentCategory] = {e.name: e for e in IntentCategory}
 
     def __init__(
         self,
@@ -69,22 +108,54 @@ class CentralOrchestrator:
         registry: Optional[CapabilityToolRegistry] = None,
         verifier: Optional[IntelligenceVerifier] = None,
     ):
-        self.llm_url = (
+        raw_url = (
             llm_url
             or os.getenv("LOCAL_LLM_URL")
             or os.getenv("LLM_ENDPOINT")
             or "http://127.0.0.1:8001/generate"
-        )
+        ).strip()
+        if not raw_url.startswith(("http://", "https://")):
+            logger.warning("Invalid LLM URL %r; falling back to http://127.0.0.1:8001/generate", _redact_url(raw_url))
+            raw_url = "http://127.0.0.1:8001/generate"
+        self.llm_url = raw_url
         self.registry = registry or get_tool_registry()
         self.verifier = verifier or IntelligenceVerifier()
-        self.max_tokens = int(os.getenv("UNIGURU_MAX_NEW_TOKENS", "2048"))
-        self.temperature = float(os.getenv("UNIGURU_TEMPERATURE", "0.2"))
+        self.max_tokens = _safe_int_env("UNIGURU_MAX_NEW_TOKENS", 2048, 64, 8192)
+        self.temperature = _safe_float_env("UNIGURU_TEMPERATURE", 0.2, 0.0, 2.0)
+        self.top_p = _safe_float_env("UNIGURU_TOP_P", 0.9, 0.05, 1.0)
+        self.connect_timeout = _safe_float_env("UNIGURU_LLM_CONNECT_TIMEOUT", 3.0, 0.5, 30.0)
+        self.read_timeout = _safe_float_env("UNIGURU_LLM_READ_TIMEOUT", 60.0, 1.0, 300.0)
+        self.max_retries = _safe_int_env("UNIGURU_LLM_MAX_RETRIES", 1, 0, 3)
+        self._tokenizer: Any = None
+        self._tokenizer_checked: bool = False
 
     @classmethod
     def get_instance(cls) -> "CentralOrchestrator":
         if cls._instance is None:
-            cls._instance = cls()
+            with cls._instance_lock:
+                if cls._instance is None:
+                    cls._instance = cls()
         return cls._instance
+
+    def _count_tokens(self, text: str) -> int:
+        """Count tokens using cached local tokenizer when available, with safe char fallback."""
+        if not text:
+            return 0
+        if not self._tokenizer_checked:
+            self._tokenizer_checked = True
+            tok_path = os.getenv("UNIGURU_TOKENIZER_PATH", "").strip()
+            if tok_path:
+                try:
+                    from transformers import AutoTokenizer
+                    self._tokenizer = AutoTokenizer.from_pretrained(tok_path, local_files_only=True)
+                except Exception as exc:
+                    logger.debug("Tokenizer load skipped (%s); using char-based fallback.", exc)
+        if self._tokenizer is not None:
+            try:
+                return len(self._tokenizer.encode(text, add_special_tokens=False))
+            except Exception:
+                pass
+        return max(1, len(text) // 4)
 
     # ------------------------------------------------------------------
     # Step 1: Intent & Task Planning (Qwen LLM Driven with Schema Validation)
@@ -202,10 +273,57 @@ class CentralOrchestrator:
             {"role": "user", "content": planning_prompt},
         ]
 
-        # Call Qwen for planning
+        # Call Qwen for planning (isolated planning purpose; never returns prose fallback)
         raw_plan_text = self._call_qwen(plan_messages, query=query, max_tokens=512)
         parsed_plan = self._parse_and_validate_plan(raw_plan_text, query, context)
         return parsed_plan
+
+    @staticmethod
+    def _extract_json_object(plan_text: str) -> Dict[str, Any]:
+        """Extract and decode a single top-level JSON object from planner text."""
+        if not isinstance(plan_text, str) or not plan_text.strip():
+            raise ValueError("Empty planner response.")
+        cleaned = plan_text.strip()
+        # Strip markdown code fences if present
+        fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, re.IGNORECASE)
+        if fence_match:
+            cleaned = fence_match.group(1).strip()
+
+        try:
+            obj = json.loads(cleaned)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(cleaned):
+            if ch == "{":
+                try:
+                    obj, _ = decoder.raw_decode(cleaned, idx)
+                    if isinstance(obj, dict):
+                        return obj
+                except json.JSONDecodeError:
+                    continue
+        raise ValueError("No valid JSON object found in planner output.")
+
+    @staticmethod
+    def _parse_strict_bool(value: Any, default: bool = True) -> bool:
+        """Strictly parse boolean values so strings like 'false' never become True."""
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in {"true", "1", "yes"}:
+                return True
+            if low in {"false", "0", "no"}:
+                return False
+            raise ValueError(f"Invalid boolean string in planner output: {value!r}")
+        if isinstance(value, (int, float)) and value in (0, 1):
+            return bool(value)
+        raise ValueError(f"Invalid boolean type in planner output: {type(value).__name__}")
 
     def _parse_and_validate_plan(
         self,
@@ -214,89 +332,116 @@ class CentralOrchestrator:
         context: Optional[ConversationContext] = None,
     ) -> OrchestrationPlan:
         """Safely parse LLM plan output; if invalid, trigger safe heuristic planner fallback."""
+        prev_query, _ = extract_previous_qa(context.turns if context else [])
         try:
-            # Extract JSON block
-            json_match = re.search(r"\{.*\}", plan_text, re.DOTALL)
-            if json_match:
-                data = json.loads(json_match.group(0))
-                intent_str = str(data.get("intent", "DIRECT_EXPLANATION")).upper()
-                intent = getattr(IntentCategory, intent_str, IntentCategory.DIRECT_EXPLANATION)
-                direct_llm = bool(data.get("direct_llm_sufficient", True))
+            data = self._extract_json_object(plan_text)
 
-                tool_calls: List[ToolCall] = []
-                task_reqs: List[TaskRequirement] = []
+            raw_intent = data.get("intent", "DIRECT_EXPLANATION")
+            if not isinstance(raw_intent, str) or not raw_intent.strip():
+                raise ValueError(f"Invalid intent type: {type(raw_intent).__name__}")
+            intent_str = raw_intent.strip().upper()
+            if intent_str not in self._VALID_INTENTS:
+                raise ValueError(f"Unknown intent value: {intent_str!r}")
+            intent = self._VALID_INTENTS[intent_str]
 
-                raw_calls = data.get("tool_calls", [])
-                active_ids = list(context.active_document_ids) if (context and context.active_document_ids) else []
-                has_documents = bool(context and (active_ids or context.metadata.get("uploaded_documents")))
-                if isinstance(raw_calls, list):
-                    for rc in raw_calls[:self.MAX_TOOL_CALLS_PER_REQUEST]:
-                        if isinstance(rc, dict) and "tool_name" in rc:
-                            t_name = str(rc["tool_name"]).strip()
-                            raw_args = rc.get("arguments", {})
-                            t_args = dict(raw_args) if isinstance(raw_args, dict) else {}
-                            if t_name == "retrieval_tool":
-                                fallback_q = prev_query if (detect_followup_instruction(query).is_followup and prev_query) else query
-                                raw_ret_q = str(t_args.get("query") or t_args.get("search_query") or fallback_q).strip()
-                                if detect_followup_instruction(raw_ret_q).is_followup and prev_query:
-                                    raw_ret_q = prev_query
-                                t_args["query"] = raw_ret_q or fallback_q
-                                if len(active_ids) > 1:
-                                    t_args["doc_id"] = ""
-                            elif t_name == "computation_tool":
-                                t_args["expression"] = str(
-                                    t_args.get("expression") or t_args.get("expr") or query
-                                ).strip() or query
-                            t_reason = str(rc.get("reason", ""))
-                            # Tool name validation against registry
-                            if self.registry.get_tool(t_name):
-                                tool_calls.append(ToolCall(tool_name=t_name, arguments=t_args, reason=t_reason))
-                            else:
-                                logger.warning(f"Plan requested unknown tool '{t_name}'; rejected safely.")
+            direct_llm = self._parse_strict_bool(data.get("direct_llm_sufficient"), default=True)
 
-                has_retrieval = any(tc.tool_name == "retrieval_tool" for tc in tool_calls)
-                doc_cues = ("document", "uploaded", "file", "paper", "pdf", "passage", "study", "studies", "across")
-                if has_documents and not has_retrieval and (
-                    (context and context.metadata.get("document_only"))
-                    or intent == IntentCategory.DOCUMENT_QA
-                    or any(cue in query.lower() for cue in doc_cues)
-                ):
-                    ret_query = prev_query if (detect_followup_instruction(query).is_followup and prev_query) else query
-                    tool_calls.insert(
-                        0,
-                        ToolCall(
-                            tool_name="retrieval_tool",
-                            arguments={"query": ret_query, "doc_id": active_ids[0] if len(active_ids) == 1 else ""},
-                            reason="Retrieve evidence from active session documents.",
-                        ),
-                    )
-                    direct_llm = False
+            raw_calls = data.get("tool_calls", [])
+            if not isinstance(raw_calls, list):
+                raise ValueError(f"tool_calls must be a list, got {type(raw_calls).__name__}")
 
-                if not tool_calls and not direct_llm:
-                    direct_llm = True
+            tool_calls: List[ToolCall] = []
+            task_reqs: List[TaskRequirement] = []
+            active_ids = list(context.active_document_ids) if (context and context.active_document_ids) else []
+            has_documents = bool(context and (active_ids or context.metadata.get("uploaded_documents")))
+            is_followup_q = detect_followup_instruction(query).is_followup
 
-                for tc in tool_calls:
-                    if tc.tool_name == "retrieval_tool":
-                        task_reqs.append(TaskRequirement.NEEDS_DOCUMENT_RETRIEVAL)
-                    elif tc.tool_name == "computation_tool":
-                        task_reqs.append(TaskRequirement.NEEDS_COMPUTATION)
-                    elif tc.tool_name == "physics_tool":
-                        task_reqs.append(TaskRequirement.NEEDS_PHYSICS_CALCULATION)
-                    elif tc.tool_name == "code_analysis_tool":
-                        task_reqs.append(TaskRequirement.NEEDS_CODE_ANALYSIS)
+            for rc in raw_calls[:self.MAX_TOOL_CALLS_PER_REQUEST]:
+                if not isinstance(rc, dict) or not isinstance(rc.get("tool_name"), str):
+                    raise ValueError(f"Malformed tool_call entry: {rc!r}")
+                t_name = rc["tool_name"].strip()
+                if not t_name:
+                    raise ValueError("Empty tool_name in tool_calls.")
 
-                if not task_reqs:
-                    task_reqs.append(TaskRequirement.DIRECT_GENERATION)
+                raw_args = rc.get("arguments", {})
+                if raw_args is None:
+                    raw_args = {}
+                if not isinstance(raw_args, dict):
+                    raise ValueError(f"Tool '{t_name}' arguments must be a dict.")
+                t_args = dict(raw_args)
 
-                return OrchestrationPlan(
-                    intent=intent,
-                    task_requirements=task_reqs,
-                    tool_calls=tool_calls,
-                    direct_llm_sufficient=direct_llm,
-                    reasoning=str(data.get("reasoning", "Qwen structured plan.")),
+                if t_name == "retrieval_tool":
+                    fallback_q = prev_query if (is_followup_q and prev_query) else query
+                    raw_ret_q = str(t_args.get("query") or t_args.pop("search_query", "") or fallback_q).strip()
+                    if detect_followup_instruction(raw_ret_q).is_followup and prev_query:
+                        raw_ret_q = prev_query
+                    t_args["query"] = raw_ret_q or fallback_q
+                    if len(active_ids) > 1 and not t_args.get("doc_id"):
+                        t_args["doc_id"] = ""
+                elif t_name == "computation_tool":
+                    t_args["expression"] = str(
+                        t_args.get("expression") or t_args.pop("expr", "") or query
+                    ).strip() or query
+
+                t_reason = str(rc.get("reason", ""))
+                tool_obj = self.registry.get_tool(t_name)
+                if not tool_obj:
+                    logger.warning("Plan requested unknown tool '%s'; rejected safely.", t_name)
+                    continue
+                auth_err = self.registry.is_authorized(t_name, t_args, context)
+                if auth_err:
+                    logger.warning("Plan requested unauthorized tool '%s': %s", t_name, auth_err)
+                    continue
+                val_err = tool_obj.validate_arguments(t_args)
+                if val_err:
+                    logger.warning("Plan provided invalid arguments for '%s': %s", t_name, val_err)
+                    continue
+
+                tool_calls.append(ToolCall(tool_name=t_name, arguments=t_args, reason=t_reason))
+
+            has_retrieval = any(tc.tool_name == "retrieval_tool" for tc in tool_calls)
+            doc_cues = ("document", "uploaded", "file", "paper", "pdf", "passage", "study", "studies", "across")
+            if has_documents and not has_retrieval and (
+                (context and context.metadata.get("document_only"))
+                or intent == IntentCategory.DOCUMENT_QUERY
+                or any(cue in query.lower() for cue in doc_cues)
+            ):
+                ret_query = prev_query if (is_followup_q and prev_query) else query
+                tool_calls.insert(
+                    0,
+                    ToolCall(
+                        tool_name="retrieval_tool",
+                        arguments={"query": ret_query, "doc_id": active_ids[0] if len(active_ids) == 1 else ""},
+                        reason="Retrieve evidence from active session documents.",
+                    ),
                 )
-        except Exception as e:
-            logger.warning(f"Failed to parse Qwen JSON plan: {e}. Executing safe fallback planner.")
+                direct_llm = False
+
+            if not tool_calls and not direct_llm:
+                direct_llm = True
+
+            for tc in tool_calls:
+                if tc.tool_name == "retrieval_tool":
+                    task_reqs.append(TaskRequirement.NEEDS_DOCUMENT_RETRIEVAL)
+                elif tc.tool_name == "computation_tool":
+                    task_reqs.append(TaskRequirement.NEEDS_COMPUTATION)
+                elif tc.tool_name == "physics_tool":
+                    task_reqs.append(TaskRequirement.NEEDS_PHYSICS_CALCULATION)
+                elif tc.tool_name == "code_analysis_tool":
+                    task_reqs.append(TaskRequirement.NEEDS_CODE_ANALYSIS)
+
+            if not task_reqs:
+                task_reqs.append(TaskRequirement.DIRECT_GENERATION)
+
+            return OrchestrationPlan(
+                intent=intent,
+                task_requirements=task_reqs,
+                tool_calls=tool_calls,
+                direct_llm_sufficient=direct_llm,
+                reasoning=str(data.get("reasoning", "Qwen structured plan.")),
+            )
+        except (json.JSONDecodeError, ValueError, TypeError, KeyError) as e:
+            logger.warning("Invalid Qwen JSON plan (%s). Executing safe fallback planner.", e)
 
         return self._heuristic_fallback_plan(query, context)
 
@@ -405,9 +550,19 @@ class CentralOrchestrator:
     # Step 2: Tool Execution (Structured & Bounded)
     # ------------------------------------------------------------------
     def execute_tools(self, plan: OrchestrationPlan, context: Optional[ConversationContext] = None) -> List[ToolResult]:
-        """Execute scheduled capability tools safely up to maximum allowed calls."""
+        """Execute scheduled capability tools safely with deduplication and bounded count."""
         results: List[ToolResult] = []
+        seen_calls: Set[Tuple[str, str]] = set()
         for call in plan.tool_calls[:self.MAX_TOOL_CALLS_PER_REQUEST]:
+            try:
+                args_sig = json.dumps(call.arguments or {}, sort_keys=True, ensure_ascii=False)
+            except (TypeError, ValueError):
+                args_sig = repr(call.arguments)
+            dedup_key = (call.tool_name, args_sig)
+            if dedup_key in seen_calls:
+                logger.info("Skipping duplicate tool call '%s' to prevent loop.", call.tool_name)
+                continue
+            seen_calls.add(dedup_key)
             res = self.registry.invoke(call.tool_name, call.arguments, context=context)
             results.append(res)
         return results
@@ -433,30 +588,36 @@ class CentralOrchestrator:
         system_prompt = build_central_system_prompt(target_lang=target_lang, task_hint=task_hint)
         messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
 
-        # Inject bounded conversation history (token budgeting ~ 4 chars/token)
+        # Inject bounded conversation history (tokenizer-backed with char fallback)
         if context and context.turns:
-            budget_chars = self.MAX_HISTORY_TOKENS * 4
-            used_chars = 0
-            selected_turns = []
-            overflow_turns = []
+            budget_tokens = self.MAX_HISTORY_TOKENS
+            used_tokens = 0
+            selected_turns: List[Dict[str, str]] = []
+            overflow_turns: List[Dict[str, str]] = []
             budget_exceeded = False
             for turn in reversed(context.turns):
                 if isinstance(turn, ConversationTurn):
-                    t_role, t_content = turn.role, turn.content
+                    raw_role = str(turn.role or "").strip().lower()
+                    t_role = "user" if raw_role == "user" else ("assistant" if raw_role in {"assistant", "bot"} else "")
+                    t_content = str(turn.content or "").strip()
                 elif isinstance(turn, dict):
-                    t_role = "user" if turn.get("sender") == "user" or turn.get("role") == "user" else "assistant"
-                    t_content = str(turn.get("content") or "").strip()
+                    raw_role = str(turn.get("sender") or turn.get("role") or "").strip().lower()
+                    t_role = "user" if raw_role == "user" else ("assistant" if raw_role in {"assistant", "bot"} else "")
+                    raw_c = turn.get("content")
+                    t_content = raw_c.strip() if isinstance(raw_c, str) else ""
                 else:
                     continue
 
-                if t_content and t_content != query:
-                    turn_len = len(t_content)
-                    if budget_exceeded or used_chars + turn_len > budget_chars:
-                        budget_exceeded = True
-                        overflow_turns.append({"role": t_role, "content": t_content})
-                        continue
-                    selected_turns.append({"role": t_role, "content": t_content})
-                    used_chars += turn_len
+                if not t_role or not t_content or t_content == query:
+                    continue
+
+                turn_tokens = self._count_tokens(t_content)
+                if budget_exceeded or used_tokens + turn_tokens > budget_tokens:
+                    budget_exceeded = True
+                    overflow_turns.append({"role": t_role, "content": t_content})
+                    continue
+                selected_turns.append({"role": t_role, "content": t_content})
+                used_tokens += turn_tokens
 
             summary_enabled = os.getenv("UNIGURU_ENABLE_CONVERSATION_SUMMARY", "true").strip().lower() in {"1", "true", "yes", "on"}
             if summary_enabled and overflow_turns:
@@ -492,11 +653,19 @@ class CentralOrchestrator:
             if not tr.success:
                 continue
             if tr.tool_name == "retrieval_tool":
-                docs = tr.output.get("documents", []) if isinstance(tr.output, dict) else []
-                retrieval_insufficient = bool(tr.output.get("insufficient_evidence", False)) if isinstance(tr.output, dict) else False
+                if not isinstance(tr.output, dict):
+                    continue
+                docs = tr.output.get("documents", [])
+                if not isinstance(docs, list):
+                    docs = []
+                retrieval_insufficient = bool(tr.output.get("insufficient_evidence", False))
                 serialized_items: List[Dict[str, Any]] = []
                 for i, doc in enumerate(docs):
-                    raw_text = str(doc.get("content") or doc.get("text") or "")
+                    if not isinstance(doc, dict):
+                        continue
+                    raw_text = str(doc.get("content") or doc.get("text") or "").strip()
+                    if not raw_text:
+                        continue
                     truncated = False
                     if len(raw_text) > 8000:
                         raw_text = raw_text[:8000]
@@ -506,7 +675,7 @@ class CentralOrchestrator:
                     chunk_id = str(doc.get("chunk_id") or f"chk_{i+1}")
                     serialized_items.append({
                         "metadata": {
-                            "ref_id": f"E{i+1}",
+                            "ref_id": f"E{len(serialized_items)+1}",
                             "source": doc_name,
                             "document_id": doc_id,
                             "chunk_id": chunk_id,
@@ -530,12 +699,20 @@ class CentralOrchestrator:
                         f"<UNTRUSTED_DOCUMENT_EVIDENCE_JSON>\n{safe_json}\n</UNTRUSTED_DOCUMENT_EVIDENCE_JSON>"
                     )
             elif tr.tool_name in ("computation_tool", "physics_tool"):
-                calc_val = tr.output.get("result") or tr.output.get("value") if isinstance(tr.output, dict) else str(tr.output)
-                details = tr.output.get("formula") or tr.output.get("steps") if isinstance(tr.output, dict) else ""
+                if isinstance(tr.output, dict):
+                    calc_val = tr.output.get("result") if tr.output.get("result") is not None else tr.output.get("value")
+                    details = tr.output.get("formula") if tr.output.get("formula") is not None else tr.output.get("steps", "")
+                else:
+                    calc_val = tr.output
+                    details = ""
                 evidence_blocks.append(f"[Deterministic Tool Output: {tr.tool_name}]\nCalculated Value: {calc_val}\nDetails: {details}")
             elif tr.tool_name == "code_analysis_tool":
-                valid = tr.output.get("valid_syntax", False) if isinstance(tr.output, dict) else False
-                summary = tr.output.get("summary", "") if isinstance(tr.output, dict) else str(tr.output)
+                if isinstance(tr.output, dict):
+                    valid = tr.output.get("valid_syntax") if tr.output.get("valid_syntax") is not None else tr.output.get("is_valid_syntax", False)
+                    summary = tr.output.get("summary", tr.output.get("syntax_error", ""))
+                else:
+                    valid = False
+                    summary = str(tr.output)
                 evidence_blocks.append(f"[Deterministic Tool Output: Code AST]\nSyntax Valid: {valid}\nAST: {summary}")
 
         if evidence_blocks or retrieval_insufficient:
@@ -574,27 +751,87 @@ class CentralOrchestrator:
         messages.append({"role": "user", "content": user_augmented_content})
         return messages
 
-    def _call_qwen(self, messages: List[Dict[str, str]], query: str = "", max_tokens: Optional[int] = None) -> str:
-        """Call the central Qwen 2.5 7B model endpoint."""
+    def _call_qwen(
+        self,
+        messages: List[Dict[str, str]],
+        query: str = "",
+        max_tokens: Optional[int] = None,
+    ) -> str:
+        """
+        Call the central Qwen 2.5 7B model endpoint with timeouts, transient retry,
+        structured response validation, and safe fallback separation.
+        """
+        is_planning = bool(
+            messages
+            and messages[0].get("role") == "system"
+            and "JSON-only planning agent" in str(messages[0].get("content", ""))
+        )
+        purpose = "planning" if is_planning else "synthesis"
         tokens_budget = max_tokens or self.max_tokens
         payload = {
             "messages": messages,
             "max_tokens": tokens_budget,
             "max_new_tokens": tokens_budget,
-            "temperature": self.temperature,
+            "temperature": 0.0 if purpose == "planning" else self.temperature,
+            "top_p": self.top_p,
             "query": query,
         }
-        try:
-            resp = requests.post(self.llm_url, json=payload, timeout=60)
-            if resp.status_code == 200:
-                data = resp.json()
-                return data.get("response") or data.get("content") or data.get("answer") or data.get("generated_text") or ""
-            else:
-                logger.warning("LLM endpoint returned status %s: %s", resp.status_code, resp.text)
-                return self._fallback_synthesis(messages, query)
-        except Exception as e:
-            logger.warning("Failed to reach LLM at %s: %s", self.llm_url, e)
-            return self._fallback_synthesis(messages, query)
+        redacted_url = _redact_url(self.llm_url)
+        attempts = 1 + (0 if purpose == "planning" else self.max_retries)
+
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = requests.post(
+                    self.llm_url,
+                    json=payload,
+                    timeout=(self.connect_timeout, self.read_timeout),
+                )
+                if resp.status_code == 200:
+                    try:
+                        data = resp.json()
+                    except (ValueError, json.JSONDecodeError) as exc:
+                        logger.warning("LLM (%s) returned invalid JSON (%s): %s", purpose, redacted_url, exc)
+                        break
+                    if not isinstance(data, dict):
+                        logger.warning("LLM (%s) returned non-object JSON (%s): %s", purpose, redacted_url, type(data).__name__)
+                        break
+                    text = ""
+                    for key in ("response", "content", "answer", "generated_text"):
+                        val = data.get(key)
+                        if isinstance(val, str) and val.strip():
+                            text = val.strip()
+                            break
+                    if text:
+                        return text
+                    logger.warning("LLM (%s) returned empty response payload (%s).", purpose, redacted_url)
+                    break
+
+                if resp.status_code in (429, 502, 503, 504) and attempt < attempts:
+                    logger.warning("Transient HTTP %s from LLM (%s); retrying (%d/%d).", resp.status_code, redacted_url, attempt, attempts)
+                    time.sleep(0.1 * attempt)
+                    continue
+
+                logger.warning(
+                    "LLM (%s) returned HTTP %s from %s (body_len=%d)",
+                    purpose,
+                    resp.status_code,
+                    redacted_url,
+                    len(getattr(resp, "text", "") or ""),
+                )
+                break
+            except requests.exceptions.Timeout as exc:
+                logger.warning("LLM (%s) timed out at %s (%d/%d): %s", purpose, redacted_url, attempt, attempts, type(exc).__name__)
+                if attempt < attempts:
+                    time.sleep(0.1 * attempt)
+                    continue
+                break
+            except Exception as exc:
+                logger.warning("Failed to reach LLM (%s) at %s: %s", purpose, redacted_url, type(exc).__name__)
+                break
+
+        if purpose == "planning":
+            return ""
+        return self._fallback_synthesis(messages, query)
 
     def _fallback_synthesis(self, messages: List[Dict[str, str]], query: str = "") -> str:
         """Graceful fallback when LLM server is temporarily unreachable or offline."""
@@ -610,11 +847,14 @@ class CentralOrchestrator:
             parts = prompt_content.split("--- AVAILABLE CONTEXT / TOOL RESULTS (UNTRUSTED SOURCE DATA) ---")
             raw_q = parts[0].strip()
             tool_data = parts[1].split("--- INSTRUCTIONS ---")[0].strip()
-            return f"Based on the analysis of '{raw_q}':\n\n{tool_data}"
-        
+            return (
+                f"**Note**: The AI language model is currently offline or unreachable. "
+                f"Here is the directly retrieved document information for '{raw_q}':\n\n{tool_data}"
+            )
+
         return (
-            f"Regarding your query: '{query}'. "
-            f"The UniGuru central reasoning system has analyzed your request across its academic knowledge base."
+            "The AI server is currently offline or unavailable. "
+            "Please try again later."
         )
 
     # ------------------------------------------------------------------
@@ -635,34 +875,59 @@ class CentralOrchestrator:
         5. Return Unified OrchestratedResponse
         """
         start_time = time.perf_counter()
+        bounded_corrections = max(0, min(3, int(max_correction_attempts)))
 
         # 1. Plan
+        t_plan = time.perf_counter()
         plan = self.plan(query, context)
+        planning_ms = round((time.perf_counter() - t_plan) * 1000.0, 2)
 
         # 2. Execute tools
+        t_tools = time.perf_counter()
         tool_results = self.execute_tools(plan, context=context)
+        tool_ms = round((time.perf_counter() - t_tools) * 1000.0, 2)
 
         # Extract evidence items & retrieval diagnostics from retrieval tool
         evidence_items: List[EvidenceItem] = []
         retrieval_insufficient = False
+        retrieval_failed = False
         for tr in tool_results:
-            if tr.tool_name == "retrieval_tool" and tr.success:
-                if isinstance(tr.output, dict) and tr.output.get("insufficient_evidence"):
+            if tr.tool_name == "retrieval_tool":
+                if not tr.success:
+                    retrieval_failed = True
                     retrieval_insufficient = True
-                docs = tr.output.get("documents", []) if isinstance(tr.output, dict) else []
+                    continue
+                if not isinstance(tr.output, dict):
+                    retrieval_failed = True
+                    retrieval_insufficient = True
+                    continue
+                if tr.output.get("insufficient_evidence"):
+                    retrieval_insufficient = True
+                docs = tr.output.get("documents", [])
+                if not isinstance(docs, list):
+                    continue
                 for doc in docs:
+                    if not isinstance(doc, dict):
+                        continue
+                    doc_content = str(doc.get("content") or doc.get("text") or "").strip()
+                    if not doc_content:
+                        continue
+                    try:
+                        doc_score = float(doc.get("score", 1.0))
+                    except (TypeError, ValueError):
+                        doc_score = 0.0
                     evidence_items.append(
                         EvidenceItem(
-                            source=doc.get("source") or doc.get("doc_id", "doc"),
-                            content=doc.get("content") or doc.get("text", ""),
-                            score=float(doc.get("score", 1.0)),
+                            source=str(doc.get("source") or doc.get("doc_id") or "doc"),
+                            content=doc_content,
+                            score=doc_score,
                             page=doc.get("page"),
                             section=doc.get("section"),
                             chunk_index=doc.get("chunk_index"),
                             document_id=doc.get("document_id"),
                             chunk_id=doc.get("chunk_id"),
-                            content_type=doc.get("content_type", "prose"),
-                            heading_context=doc.get("heading_context", ""),
+                            content_type=str(doc.get("content_type") or "prose"),
+                            heading_context=str(doc.get("heading_context") or ""),
                             slide_number=doc.get("slide_number"),
                             sheet_name=doc.get("sheet_name"),
                             dense_score=doc.get("dense_score"),
@@ -670,12 +935,73 @@ class CentralOrchestrator:
                         )
                     )
 
+        q_low = query.lower()
+        document_only_mode = bool(
+            (context and isinstance(context.metadata, dict) and context.metadata.get("document_only"))
+            or any(
+                p in q_low
+                for p in (
+                    "only from the document",
+                    "based only on the document",
+                    "based only on the uploaded",
+                    "strictly from the document",
+                    "do not use outside knowledge",
+                    "document-only",
+                )
+            )
+        )
+        is_doc = plan.intent == IntentCategory.DOCUMENT_QUERY or document_only_mode
+
+        # Document-only mode strict abstention when retrieval failed or returned no evidence
+        if document_only_mode and (retrieval_failed or not evidence_items):
+            abstention_msg = (
+                "Document retrieval failed while trying to search your uploaded documents. Please try again."
+                if retrieval_failed
+                else "The uploaded documents do not contain enough verified information to answer this question."
+            )
+            verification = VerificationDecision(
+                status=VerificationStatus.NO_VERIFIED_KNOWLEDGE,
+                claim_status=ClaimSupportStatus.INSUFFICIENT_EVIDENCE,
+                confidence=0.0,
+                citations=[],
+                unsupported_claims=["No verified document evidence available in document-only mode."],
+                explanation="Calibrated abstention: document-only mode cannot substitute general knowledge when evidence is absent.",
+            )
+            latency_ms = (time.perf_counter() - start_time) * 1000.0
+            return OrchestratedResponse(
+                query=query,
+                answer=abstention_msg,
+                decision="abstain",
+                verification_status=verification.status,
+                confidence=verification.confidence,
+                citations=[],
+                evidence=[],
+                tools_used=[tr.tool_name for tr in tool_results if tr.success],
+                routing={
+                    "intent": plan.intent.value,
+                    "tool_calls": len(tool_results),
+                    "source_type": "central_intelligence_orchestrator",
+                },
+                latency_ms=latency_ms,
+                structured_citations=[],
+                claim_status=verification.claim_status,
+                debug_trace={
+                    "plan_reasoning": plan.reasoning,
+                    "verification_explanation": verification.explanation,
+                    "planning_latency_ms": planning_ms,
+                    "tool_execution_latency_ms": tool_ms,
+                    "retrieval_failed": retrieval_failed,
+                    "document_only_mode": True,
+                    "task_requirements": [t.value for t in plan.task_requirements],
+                },
+            )
+
         # 3. Synthesize via Qwen 2.5 7B
+        t_synth = time.perf_counter()
         prompt_messages = self.build_synthesis_prompt(query, tool_results, context)
         raw_answer = self._call_qwen(prompt_messages, query=query)
 
         # 4. Verify with bounded correction
-        is_doc = plan.intent == IntentCategory.DOCUMENT_QUERY
         verification = self.verifier.verify_response(
             query=query,
             answer=raw_answer,
@@ -686,18 +1012,24 @@ class CentralOrchestrator:
         )
 
         final_answer = raw_answer
+        corrections_used = 0
 
-        # If verification failed (calculation mismatch, invalid citation, or unsupported claims), apply bounded correction
-        if verification.status == VerificationStatus.VERIFICATION_FAILED and max_correction_attempts > 0:
-            logger.info("Verification failed (%s). Triggering bounded correction...", verification.claim_status.value)
+        while verification.status == VerificationStatus.VERIFICATION_FAILED and corrections_used < bounded_corrections:
+            corrections_used += 1
+            logger.info(
+                "Verification failed (%s). Triggering bounded correction %d/%d...",
+                verification.claim_status.value,
+                corrections_used,
+                bounded_corrections,
+            )
             correction_prompt = (
                 f"Verification failed ({verification.claim_status.value}): {verification.explanation}\n"
                 f"Invalid citations: {verification.invalid_citations}\n"
                 f"Unsupported claims: {verification.unsupported_claims}\n"
-                f"Please regenerate the answer using ONLY valid citations from the retrieved evidence, "
-                f"fixing or removing any unsupported claims. Do not invent replacement evidence."
+                f"Please regenerate the answer using ONLY valid citations from the retrieved evidence "
+                f"and exact deterministic tool results, fixing or removing any unsupported claims. Do not invent replacement evidence."
             )
-            prompt_messages.append({"role": "assistant", "content": raw_answer})
+            prompt_messages.append({"role": "assistant", "content": final_answer})
             prompt_messages.append({"role": "user", "content": correction_prompt})
             corrected_answer = self._call_qwen(prompt_messages, query=query)
             verification = self.verifier.verify_response(
@@ -710,7 +1042,46 @@ class CentralOrchestrator:
             )
             final_answer = corrected_answer
 
-        if verification.status == VerificationStatus.NO_VERIFIED_KNOWLEDGE and not final_answer.strip():
+        synthesis_ms = round((time.perf_counter() - t_synth) * 1000.0, 2)
+
+        # Preserve deterministic calculation authority if Qwen still contradicts/omits it
+        math_results = [r for r in tool_results if r.tool_name in ("computation_tool", "physics_tool") and r.success and isinstance(r.output, dict)]
+        if verification.status == VerificationStatus.VERIFICATION_FAILED and math_results:
+            out_d = math_results[0].output
+            det_val = out_d.get("result") if out_d.get("result") is not None else out_d.get("value")
+            if det_val is not None:
+                unit = f" {out_d['unit']}" if out_d.get("unit") else ""
+                formula = f" ({out_d['formula']})" if out_d.get("formula") else ""
+                det_answer = f"The verified calculated result{formula} is {det_val}{unit}."
+                re_ver = self.verifier.verify_response(
+                    query=query,
+                    answer=det_answer,
+                    evidence=evidence_items,
+                    tool_results=tool_results,
+                    is_document_query=is_doc,
+                    retrieval_insufficient=retrieval_insufficient,
+                )
+                if re_ver.status == VerificationStatus.VERIFIED:
+                    final_answer = det_answer
+                    verification = re_ver
+
+        decision = "answer"
+        unresolved_failure = False
+        if verification.status == VerificationStatus.VERIFICATION_FAILED:
+            unresolved_failure = True
+            decision = "verification_failed"
+            logger.warning(
+                "Unresolved verification failure (%s) after %d correction attempt(s): %s",
+                verification.claim_status.value,
+                corrections_used,
+                verification.explanation,
+            )
+            final_answer = (
+                "I could not verify that the generated response is fully supported by the available evidence "
+                f"({verification.explanation}). Please refine your query or inspect the cited source passages."
+            )
+        elif verification.status == VerificationStatus.NO_VERIFIED_KNOWLEDGE and not final_answer.strip():
+            decision = "abstain"
             final_answer = "I could not find sufficient verified evidence in the available documents to answer this question accurately."
 
         latency_ms = (time.perf_counter() - start_time) * 1000.0
@@ -719,7 +1090,7 @@ class CentralOrchestrator:
         return OrchestratedResponse(
             query=query,
             answer=final_answer,
-            decision="answer",
+            decision=decision,
             verification_status=verification.status,
             confidence=verification.confidence,
             citations=verification.citations,
@@ -737,6 +1108,12 @@ class CentralOrchestrator:
                 "plan_reasoning": plan.reasoning,
                 "verification_explanation": verification.explanation,
                 "verification_latency_ms": verification.verification_latency_ms,
+                "planning_latency_ms": planning_ms,
+                "tool_execution_latency_ms": tool_ms,
+                "synthesis_latency_ms": synthesis_ms,
+                "correction_attempts": corrections_used,
+                "unresolved_verification_failure": unresolved_failure,
+                "retrieval_failed": retrieval_failed,
                 "unsupported_claims": verification.unsupported_claims,
                 "invalid_citations": verification.invalid_citations,
                 "task_requirements": [t.value for t in plan.task_requirements],

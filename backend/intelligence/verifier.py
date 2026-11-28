@@ -89,28 +89,55 @@ class IntelligenceVerifier:
         math_tool_results = [r for r in tool_results if r.tool_name in ("computation_tool", "physics_tool") and r.success]
         if math_tool_results:
             calc_output = math_tool_results[0].output
-            if isinstance(calc_output, dict):
-                res_str = str(calc_output.get("result") or calc_output.get("value") or "")
-                res_norm = res_str.replace("**", "^").replace("*", "").replace(" ", "").lower()
-                ans_norm = answer.replace("**", "^").replace("*", "").replace(" ", "").lower()
-                if (res_str and res_str in answer) or (res_norm and res_norm in ans_norm):
-                    return VerificationDecision(
-                        status=VerificationStatus.VERIFIED,
-                        claim_status=ClaimSupportStatus.SUPPORTED,
-                        confidence=1.0,
-                        citations=["SymPy Symbolic Engine / Classical Physics"],
-                        explanation="Verified by deterministic computational tool.",
-                        verification_latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
-                    )
+            if not isinstance(calc_output, dict):
                 return VerificationDecision(
                     status=VerificationStatus.VERIFICATION_FAILED,
                     claim_status=ClaimSupportStatus.UNSUPPORTED,
-                    confidence=0.3,
+                    confidence=0.2,
                     citations=[],
-                    unsupported_claims=[f"Expected calculated result '{res_str}' missing or contradicted."],
-                    explanation=f"Calculation mismatch: expected tool result '{res_str}' not reflected in synthesized answer.",
+                    unsupported_claims=["Deterministic calculation tool returned malformed non-dict output."],
+                    explanation="Deterministic tool output validation failed: expected structured dict.",
                     verification_latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
                 )
+
+            raw_val = calc_output.get("result") if calc_output.get("result") is not None else calc_output.get("value")
+            res_str = "" if raw_val is None else str(raw_val).strip()
+            if not res_str:
+                return VerificationDecision(
+                    status=VerificationStatus.VERIFICATION_FAILED,
+                    claim_status=ClaimSupportStatus.UNSUPPORTED,
+                    confidence=0.2,
+                    citations=[],
+                    unsupported_claims=["Deterministic calculation tool produced an empty result."],
+                    explanation="Deterministic tool output validation failed: missing 'result'/'value'.",
+                    verification_latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                )
+
+            res_norm = res_str.replace("**", "^").replace("*", "").replace(" ", "").lower()
+            ans_norm = answer.replace("**", "^").replace("*", "").replace(" ", "").lower()
+            numeric_match = (
+                bool(re.search(rf"(?<![\d.]){re.escape(res_str)}(?![\d.])", answer))
+                if re.fullmatch(r"-?\d+(?:\.\d+)?", res_str)
+                else (res_str in answer)
+            )
+            if numeric_match or (res_norm and res_norm in ans_norm):
+                return VerificationDecision(
+                    status=VerificationStatus.VERIFIED,
+                    claim_status=ClaimSupportStatus.SUPPORTED,
+                    confidence=1.0,
+                    citations=["SymPy Symbolic Engine / Classical Physics"],
+                    explanation="Verified by deterministic computational tool.",
+                    verification_latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                )
+            return VerificationDecision(
+                status=VerificationStatus.VERIFICATION_FAILED,
+                claim_status=ClaimSupportStatus.UNSUPPORTED,
+                confidence=0.3,
+                citations=[],
+                unsupported_claims=[f"Expected calculated result '{res_str}' missing or contradicted."],
+                explanation=f"Calculation mismatch: expected tool result '{res_str}' not reflected in synthesized answer.",
+                verification_latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+            )
 
         # 3. Deterministic code analysis tool verification
         code_tool_results = [r for r in tool_results if r.tool_name == "code_analysis_tool" and r.success]

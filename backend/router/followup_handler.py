@@ -146,10 +146,14 @@ def extract_previous_qa(
 
     if isinstance(history, list) and history:
         for turn in reversed(history):
-            if not isinstance(turn, dict):
+            if isinstance(turn, dict):
+                sender = str(turn.get("sender") or turn.get("role") or "").strip().lower()
+                content = str(turn.get("content") or "").strip()
+            elif hasattr(turn, "role") and hasattr(turn, "content"):
+                sender = str(getattr(turn, "role", "") or "").strip().lower()
+                content = str(getattr(turn, "content", "") or "").strip()
+            else:
                 continue
-            sender = str(turn.get("sender") or turn.get("role") or "").strip().lower()
-            content = str(turn.get("content") or "").strip()
             if not content:
                 continue
             if sender in {"bot", "assistant"}:
