@@ -4,13 +4,13 @@ UniGuru v2 is a decoupled, deterministic RAG system utilizing FastAPI (Backend) 
 
 ---
 
-## 🤖 Fine-Tuned Marathi LLM (Qwen 2.5 7B Instruct)
+## 🤖 Fine-Tuned UniGuru LLM (Qwen 2.5 7B Instruct)
 
-We have fine-tuned Qwen 2.5 7B Instruct on **117,265 remediated Marathi Indic-SQuAD pairs** with strict response-only loss masking and calibrated abstention targets.
+We have fine-tuned Qwen 2.5 7B Instruct starting from **117,265 remediated Marathi Indic-SQuAD pairs** (with strict response-only loss masking and calibrated abstention targets) and continued training on **131,195 multi-domain ChatML samples** (`qwen25_multidomain_v002/stage1` — NCERT STEM/Humanities, CS/Python/CodeAlpaca, Indian History, Constitution, and Marathi replay).
 
-* **Hugging Face Hub**: [csshivamverma54/qwen2.5-7b-marathi-indic-squad](https://huggingface.co/csshivamverma54/qwen2.5-7b-marathi-indic-squad)
+* **Hugging Face Hub**: [csshivamverma54/uniguru-qwen2.5-7b-edu](https://huggingface.co/csshivamverma54/uniguru-qwen2.5-7b-edu)
 * **Complete Model Guide**: See [MODEL_GUIDE.md](MODEL_GUIDE.md) for quickstart Python code, local CLI inference, prompt formatting, and benchmark evaluations.
-* **Key Capability**: Eliminates hallucinations on unanswerable queries by strictly outputting `"दिलेल्या संदर्भामध्ये या प्रश्नाचे उत्तर उपलब्ध नाही."` whenever information is absent from the context.
+* **Key Capability**: Eliminates hallucinations on unanswerable queries by strictly outputting `"The answer to this question is not available in the provided context."` whenever information is absent from the context, while supporting multi-domain educational Q&A.
 
 ---
 
@@ -196,17 +196,21 @@ This automatically boots all 3 servers in dedicated windows and opens `http://lo
 #### Option B: Separate Terminals (Cross-Platform)
 
 ##### Terminal 1: Local Fine-Tuned LLM Microservice (Port 8001)
-The LLM microservice features **Automated Model Weight Detection & Zero-Config Auto-Download**:
-- When launched, it automatically checks if `models/adapters/qwen2.5-7b-indic-squad-mr-remediated` exists locally.
-- **If weights are missing**, it automatically pulls them directly from Hugging Face ([shivam159/qwen2.5-7b-marathi-indic-squad](https://huggingface.co/shivam159/qwen2.5-7b-marathi-indic-squad)) and saves them to the adapter directory.
-- **If weights are present**, it verifies the model files and immediately boots the inference server on port `8001` with 4-bit quantization on GPU (CUDA) or CPU fallback.
+`run_llm_service.bat` automatically selects the latest available local model in this order:
+1. Custom model/checkpoint path passed as an argument (`run_llm_service.bat <path>`)
+2. Final multi-domain adapter (`models/adapters/qwen25_multidomain_v002`)
+3. Latest Stage 1 checkpoint (`checkpoints/qwen25_multidomain_v002/stage1/checkpoint-*`)
+4. Legacy Marathi Indic-SQuAD adapter (`models/adapters/qwen2.5-7b-indic-squad-mr-remediated`)
+5. Base `Qwen/Qwen2.5-7B-Instruct` (4-bit NF4)
+
+You can also download the latest published adapter from Hugging Face ([csshivamverma54/uniguru-qwen2.5-7b-edu](https://huggingface.co/csshivamverma54/uniguru-qwen2.5-7b-edu)) and pass its local folder to `serve_local_llm.py`.
 
 ```bash
-# Windows (recommended):
+# Windows (recommended - auto-detects latest adapter/checkpoint):
 run_llm_service.bat
 
-# Or manually (Cross-Platform):
-python inference/serve_local_llm.py --model models/adapters/qwen2.5-7b-indic-squad-mr-remediated --port 8001
+# Or specify a checkpoint/adapter manually (Cross-Platform):
+python inference/serve_local_llm.py --model checkpoints/qwen25_multidomain_v002/stage1/checkpoint-13300 --port 8001
 ```
 
 ##### Terminal 2: FastAPI Backend Server (Port 8000)
@@ -221,7 +225,7 @@ $env:UNIGURU_API_AUTH_REQUIRED="false"
 $env:UNIGURU_DEMO_AUTH_ENABLED="true"
 $env:UNIGURU_ALLOWED_CALLERS="*"
 $env:UNIGURU_LLM_URL="http://127.0.0.1:8001/generate"
-python -m uvicorn service.api:app --host 127.0.0.1 --port 8000 --reload
+python -m uvicorn backend.service.api:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ##### Terminal 3: React / Vite Frontend (Port 5173)
