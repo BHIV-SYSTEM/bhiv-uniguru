@@ -7,19 +7,22 @@ import { BrowserRouter } from 'react-router-dom'
 import { AuthProvider } from './context/AuthContext'
 import { GuruProvider } from './context/GuruContext'
 import { ChatProvider } from './context/ChatContext'
+import { CosmosThemeProvider } from './context/CosmosThemeContext'
 import ErrorBoundary from './components/ErrorBoundary'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
       <BrowserRouter>
-        <AuthProvider>
-          <GuruProvider>
-            <ChatProvider>
-              <App />
-            </ChatProvider>
-          </GuruProvider>
-        </AuthProvider>
+        <CosmosThemeProvider>
+          <AuthProvider>
+            <GuruProvider>
+              <ChatProvider>
+                <App />
+              </ChatProvider>
+            </GuruProvider>
+          </AuthProvider>
+        </CosmosThemeProvider>
       </BrowserRouter>
     </ErrorBoundary>
   </StrictMode>,

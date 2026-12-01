@@ -26,7 +26,8 @@ import { createCustomGuru } from "../helpers/api-communicator";
 import toast from "react-hot-toast";
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Moon, Sparkles } from "lucide-react";
+import { useCosmosTheme } from "../context/CosmosThemeContext";
 
 interface NavbarProps {
   onLogout: () => void;
@@ -47,6 +48,7 @@ const Navbar: React.FC<NavbarProps> = ({
   const { t } = useTranslation();
   const { gurus, addGuru, removeGuru, selectedGuru, refreshGurus, selectGuru } = useGuru();
   const { getChatsByGuru, selectChat, currentChatId, deleteChat, renameChat } = useChat();
+  const { theme, toggleTheme } = useCosmosTheme();
 
   // Dropdown states
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
@@ -453,7 +455,27 @@ const Navbar: React.FC<NavbarProps> = ({
                   </div>
                 )}
               </div>
-                            {/* Helper UI toggle */}
+                            {/* Cosmos Theme Toggle (Purple Universe <-> Black Universe) */}
+              <button
+                onClick={toggleTheme}
+                className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-gray-200 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 transition-all duration-200"
+                title={theme === "black" ? "Switch to Cosmic Purple Universe" : "Switch to Deep Black Universe"}
+                aria-label="Toggle Cosmos Universe Theme"
+              >
+                {theme === "black" ? (
+                  <>
+                    <Moon className="w-3.5 h-3.5 text-cyan-400" />
+                    <span className="hidden sm:inline">Black Universe</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                    <span className="hidden sm:inline">Purple Cosmos</span>
+                  </>
+                )}
+              </button>
+
+              {/* Helper UI toggle */}
               <div className="flex items-center gap-2 text-xs text-gray-300">
                 <span>{t('helper')}</span>
                 <button
@@ -498,7 +520,6 @@ const Navbar: React.FC<NavbarProps> = ({
               {/* Chat Page - Only keep essential navbar items */}
               {isChatPage && (
                 <>
-
                   {/* User Authentication Section */}
                   {isLoggedIn ? (
                     <div ref={userRef} className="relative">

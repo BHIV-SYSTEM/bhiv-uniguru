@@ -3072,16 +3072,13 @@ const ChatContainer: React.FC = () => {
     }
 
     const userMessage = message.trim();
+    const attachedFiles = [...attachments];
     setMessage("");
     setIsLoading(true);
-
-    const attachmentContent = await processAttachments();
-    const fullMessage = userMessage + attachmentContent;
-
     setAttachments([]);
 
     const newUserMessage: Message = {
-      text: userMessage + (attachments.length > 0 ? ` [${attachments.length} file(s) attached]` : ''),
+      text: userMessage + (attachedFiles.length > 0 ? ` [${attachedFiles.length} file(s) attached]` : ''),
       sender: "user",
       timestamp: new Date()
     };
@@ -3101,6 +3098,15 @@ const ChatContainer: React.FC = () => {
     }
 
     try {
+      const { extractedContent, resolvedChatId } = await processAttachments(attachedFiles);
+      const targetChatId = resolvedChatId || currentChatId || undefined;
+
+      let fullMessage = (userMessage + extractedContent).trim();
+      if (!fullMessage && attachedFiles.length > 0) {
+        const names = attachedFiles.map((a) => a.file.name).join(", ");
+        fullMessage = `Attached file(s): ${names}. Please review and help with this attachment.`;
+      }
+
       const context = messages
         .slice(-10)
         .filter((msg) => !msg.isLoading)
@@ -3114,7 +3120,7 @@ const ChatContainer: React.FC = () => {
         fullMessage,
         selectedGuru.id,
         user.id,
-        currentChatId || undefined,
+        targetChatId,
         context,
         true // Enable audio generation
       );
@@ -3155,15 +3161,25 @@ const ChatContainer: React.FC = () => {
       } else {
         throw new Error('No aiResponse in response');
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error sending message:', error);
-      toast.error("Failed to send message. Please try again.", {
-        duration: 3000,
+      const isTimeout = error?.code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('timeout');
+      const serverDetail = error?.response?.data?.detail;
+      const toastText = isTimeout
+        ? "Request timed out. Please try again."
+        : serverDetail
+          ? `Failed to send: ${serverDetail}`
+          : "Failed to send message. Please try again.";
+
+      toast.error(toastText, {
+        duration: 3500,
         icon: '❌'
       });
 
       const errorMessage: Message = {
-        text: "Sorry, I'm having trouble responding right now. Please try again.",
+        text: isTimeout
+          ? "The request timed out while processing your message or attachment. Please try again."
+          : "Sorry, I'm having trouble responding right now. Please try again.",
         sender: "bot",
         timestamp: new Date(),
         retrieved_chunks: []
@@ -3495,12 +3511,15 @@ const ChatContainer: React.FC = () => {
     });
   };
 
-  const processAttachments = async (): Promise<string> => {
-    if (attachments.length === 0) return '';
+  const processAttachments = async (
+    filesToProcess: FileAttachment[]
+  ): Promise<{ extractedContent: string; resolvedChatId?: string }> => {
+    if (filesToProcess.length === 0) return { extractedContent: '' };
 
     let extractedContent = '';
+    let resolvedChatId: string | undefined = currentChatId || undefined;
 
-    for (const attachment of attachments) {
+    for (const attachment of filesToProcess) {
       try {
         toast.loading(`Processing ${attachment.file.name}...`, { id: `process-${attachment.id}` });
         const fname = attachment.file.name.toLowerCase();
@@ -3510,12 +3529,16 @@ const ChatContainer: React.FC = () => {
           if (result && result.extractedText) {
             extractedContent += `\n\n[Image: ${attachment.file.name}]\n${result.extractedText}`;
             toast.success(`Image processed successfully!`, { id: `process-${attachment.id}`, icon: '🖼️' });
+          } else {
+            toast.success(`Image attached (${attachment.file.name})`, { id: `process-${attachment.id}`, icon: '🖼️' });
           }
         } else if (attachment.type === 'pdf' || fname.endsWith('.pdf')) {
           const result = await readPdf(attachment.file);
           if (result && result.extractedText) {
             extractedContent += `\n\n[PDF: ${attachment.file.name}]\n${result.extractedText}`;
             toast.success(`PDF processed successfully!`, { id: `process-${attachment.id}`, icon: '📄' });
+          } else {
+            toast.success(`PDF attached (${attachment.file.name})`, { id: `process-${attachment.id}`, icon: '📄' });
           }
         } else if (fname.endsWith('.txt') || fname.endsWith('.md')) {
           const text = await attachment.file.text();
@@ -3523,10 +3546,15 @@ const ChatContainer: React.FC = () => {
           toast.success(`Document processed successfully!`, { id: `process-${attachment.id}`, icon: '📎' });
         } else {
           // DOCX or other document formats
-          const result = await uploadDocumentFile(attachment.file, currentChatId || undefined);
+          const result = await uploadDocumentFile(attachment.file, resolvedChatId);
+          if (result && result.chatId && !resolvedChatId) {
+            resolvedChatId = result.chatId;
+          }
           if (result && result.extractedText) {
             extractedContent += `\n\n[Document: ${attachment.file.name}]\n${result.extractedText}`;
             toast.success(`Document processed successfully!`, { id: `process-${attachment.id}`, icon: '📎' });
+          } else {
+            toast.success(`Document attached (${attachment.file.name})`, { id: `process-${attachment.id}`, icon: '📎' });
           }
         }
       } catch (error) {
@@ -3535,7 +3563,7 @@ const ChatContainer: React.FC = () => {
       }
     }
 
-    return extractedContent;
+    return { extractedContent, resolvedChatId };
   };
 
   // Handle click outside to close sidebar
