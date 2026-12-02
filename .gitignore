@@ -53,8 +53,11 @@ venv-training/
 models/adapters/
 models/checkpoints/
 models/exported/
+models/merged/
+models/gguf/
 checkpoints/
 *.safetensors
+*.gguf
 *.pt
 *.bin
 !data/training/sample_*.json

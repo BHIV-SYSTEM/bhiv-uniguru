@@ -107,9 +107,13 @@ class CentralOrchestrator:
         llm_url: Optional[str] = None,
         registry: Optional[CapabilityToolRegistry] = None,
         verifier: Optional[IntelligenceVerifier] = None,
+        llm_api_key: Optional[str] = None,
+        llm_model: Optional[str] = None,
     ):
+        # Precedence: explicit arg > UNIGURU_LLM_URL (canonical) > LOCAL_LLM_URL > LLM_ENDPOINT > local default
         raw_url = (
             llm_url
+            or os.getenv("UNIGURU_LLM_URL")
             or os.getenv("LOCAL_LLM_URL")
             or os.getenv("LLM_ENDPOINT")
             or "http://127.0.0.1:8001/generate"
@@ -118,6 +122,13 @@ class CentralOrchestrator:
             logger.warning("Invalid LLM URL %r; falling back to http://127.0.0.1:8001/generate", _redact_url(raw_url))
             raw_url = "http://127.0.0.1:8001/generate"
         self.llm_url = raw_url
+        self.llm_api_key = (
+            llm_api_key
+            or os.getenv("UNIGURU_LLM_API_KEY")
+            or os.getenv("INFERENCE_GATEWAY_API_KEY")
+            or ""
+        ).strip()
+        self.llm_model = (llm_model or os.getenv("UNIGURU_LLM_MODEL") or "uniguru-qwen2.5-7b-edu").strip()
         self.registry = registry or get_tool_registry()
         self.verifier = verifier or IntelligenceVerifier()
         self.max_tokens = _safe_int_env("UNIGURU_MAX_NEW_TOKENS", 2048, 64, 8192)
@@ -128,6 +139,24 @@ class CentralOrchestrator:
         self.max_retries = _safe_int_env("UNIGURU_LLM_MAX_RETRIES", 1, 0, 3)
         self._tokenizer: Any = None
         self._tokenizer_checked: bool = False
+        self._metrics_lock = threading.Lock()
+        self.llm_metrics: Dict[str, int] = {
+            "qwen_success": 0,
+            "qwen_failure": 0,
+            "fallback_activations": 0,
+            "queue_timeouts": 0,
+            "inference_timeouts": 0,
+            "request_cancellations": 0,
+        }
+        self._last_synthesis_fallback: bool = False
+
+    def get_llm_metrics(self) -> Dict[str, int]:
+        with self._metrics_lock:
+            return dict(self.llm_metrics)
+
+    def _inc_metric(self, key: str) -> None:
+        with self._metrics_lock:
+            self.llm_metrics[key] = self.llm_metrics.get(key, 0) + 1
 
     @classmethod
     def get_instance(cls) -> "CentralOrchestrator":
@@ -751,6 +780,68 @@ class CentralOrchestrator:
         messages.append({"role": "user", "content": user_augmented_content})
         return messages
 
+    def _is_openai_endpoint(self) -> bool:
+        lower = self.llm_url.lower().rstrip("/")
+        return lower.endswith("/chat/completions") or "/v1/chat/completions" in lower
+
+    def _build_llm_headers(self) -> Dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.llm_api_key:
+            headers["Authorization"] = f"Bearer {self.llm_api_key}"
+        return headers
+
+    def _build_llm_payload(
+        self,
+        messages: List[Dict[str, str]],
+        query: str,
+        purpose: str,
+        tokens_budget: int,
+        stream: bool = False,
+    ) -> Dict[str, Any]:
+        temp = 0.0 if purpose == "planning" else self.temperature
+        if self._is_openai_endpoint():
+            return {
+                "model": self.llm_model,
+                "messages": messages,
+                "max_tokens": tokens_budget,
+                "temperature": temp,
+                "top_p": self.top_p,
+                "stream": stream,
+            }
+        payload: Dict[str, Any] = {
+            "messages": messages,
+            "max_tokens": tokens_budget,
+            "max_new_tokens": tokens_budget,
+            "temperature": temp,
+            "top_p": self.top_p,
+            "query": query,
+        }
+        if stream:
+            payload["stream"] = True
+        return payload
+
+    @staticmethod
+    def _extract_llm_text(data: Dict[str, Any]) -> str:
+        # 1. OpenAI-compatible choices[0].message.content
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices:
+            first = choices[0]
+            if isinstance(first, dict):
+                msg = first.get("message")
+                if isinstance(msg, dict) and isinstance(msg.get("content"), str) and msg["content"].strip():
+                    return msg["content"].strip()
+                delta = first.get("delta")
+                if isinstance(delta, dict) and isinstance(delta.get("content"), str) and delta["content"].strip():
+                    return delta["content"].strip()
+                if isinstance(first.get("text"), str) and first["text"].strip():
+                    return first["text"].strip()
+        # 2. Custom UniGuru / llama / Ollama-style fields
+        for key in ("response", "content", "answer", "generated_text"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return ""
+
     def _call_qwen(
         self,
         messages: List[Dict[str, str]],
@@ -759,7 +850,7 @@ class CentralOrchestrator:
     ) -> str:
         """
         Call the central Qwen 2.5 7B model endpoint with timeouts, transient retry,
-        structured response validation, and safe fallback separation.
+        structured response validation, and observable fallback separation.
         """
         is_planning = bool(
             messages
@@ -768,49 +859,51 @@ class CentralOrchestrator:
         )
         purpose = "planning" if is_planning else "synthesis"
         tokens_budget = max_tokens or self.max_tokens
-        payload = {
-            "messages": messages,
-            "max_tokens": tokens_budget,
-            "max_new_tokens": tokens_budget,
-            "temperature": 0.0 if purpose == "planning" else self.temperature,
-            "top_p": self.top_p,
-            "query": query,
-        }
+        payload = self._build_llm_payload(messages, query, purpose, tokens_budget, stream=False)
+        headers = self._build_llm_headers()
         redacted_url = _redact_url(self.llm_url)
         attempts = 1 + (0 if purpose == "planning" else self.max_retries)
+        if purpose == "synthesis":
+            self._last_synthesis_fallback = False
 
         for attempt in range(1, attempts + 1):
             try:
                 resp = requests.post(
                     self.llm_url,
                     json=payload,
+                    headers=headers,
                     timeout=(self.connect_timeout, self.read_timeout),
                 )
                 if resp.status_code == 200:
                     try:
                         data = resp.json()
                     except (ValueError, json.JSONDecodeError) as exc:
+                        self._inc_metric("qwen_failure")
                         logger.warning("LLM (%s) returned invalid JSON (%s): %s", purpose, redacted_url, exc)
                         break
                     if not isinstance(data, dict):
+                        self._inc_metric("qwen_failure")
                         logger.warning("LLM (%s) returned non-object JSON (%s): %s", purpose, redacted_url, type(data).__name__)
                         break
-                    text = ""
-                    for key in ("response", "content", "answer", "generated_text"):
-                        val = data.get(key)
-                        if isinstance(val, str) and val.strip():
-                            text = val.strip()
-                            break
+                    text = self._extract_llm_text(data)
                     if text:
+                        self._inc_metric("qwen_success")
                         return text
+                    self._inc_metric("qwen_failure")
                     logger.warning("LLM (%s) returned empty response payload (%s).", purpose, redacted_url)
                     break
 
-                if resp.status_code in (429, 502, 503, 504) and attempt < attempts:
-                    logger.warning("Transient HTTP %s from LLM (%s); retrying (%d/%d).", resp.status_code, redacted_url, attempt, attempts)
-                    time.sleep(0.1 * attempt)
-                    continue
+                if resp.status_code in (429, 502, 503, 504):
+                    if resp.status_code in (429, 503):
+                        self._inc_metric("queue_timeouts")
+                    if attempt < attempts:
+                        logger.warning("Transient HTTP %s from LLM (%s); retrying (%d/%d).", resp.status_code, redacted_url, attempt, attempts)
+                        time.sleep(0.1 * attempt)
+                        continue
+                if resp.status_code == 504:
+                    self._inc_metric("inference_timeouts")
 
+                self._inc_metric("qwen_failure")
                 logger.warning(
                     "LLM (%s) returned HTTP %s from %s (body_len=%d)",
                     purpose,
@@ -820,18 +913,112 @@ class CentralOrchestrator:
                 )
                 break
             except requests.exceptions.Timeout as exc:
+                self._inc_metric("inference_timeouts")
                 logger.warning("LLM (%s) timed out at %s (%d/%d): %s", purpose, redacted_url, attempt, attempts, type(exc).__name__)
                 if attempt < attempts:
                     time.sleep(0.1 * attempt)
                     continue
+                self._inc_metric("qwen_failure")
                 break
             except Exception as exc:
+                self._inc_metric("qwen_failure")
                 logger.warning("Failed to reach LLM (%s) at %s: %s", purpose, redacted_url, type(exc).__name__)
                 break
 
         if purpose == "planning":
             return ""
+        self._last_synthesis_fallback = True
+        self._inc_metric("fallback_activations")
+        logger.warning("Qwen inference unavailable (%s); activating deterministic fallback synthesis.", redacted_url)
         return self._fallback_synthesis(messages, query)
+
+    def stream_qwen(
+        self,
+        messages: List[Dict[str, str]],
+        query: str = "",
+        max_tokens: Optional[int] = None,
+    ):
+        """
+        Stream incremental synthesis tokens from OpenAI-compatible or custom SSE endpoints.
+        Never retries once streaming has started; falls back cleanly if stream fails before first token.
+        """
+        tokens_budget = max_tokens or self.max_tokens
+        payload = self._build_llm_payload(messages, query, "synthesis", tokens_budget, stream=True)
+        headers = self._build_llm_headers()
+        redacted_url = _redact_url(self.llm_url)
+        emitted_any = False
+        try:
+            with requests.post(
+                self.llm_url,
+                json=payload,
+                headers=headers,
+                stream=True,
+                timeout=(self.connect_timeout, self.read_timeout),
+            ) as resp:
+                if resp.status_code != 200:
+                    if resp.status_code in (429, 503):
+                        self._inc_metric("queue_timeouts")
+                    elif resp.status_code == 504:
+                        self._inc_metric("inference_timeouts")
+                    self._inc_metric("qwen_failure")
+                    self._inc_metric("fallback_activations")
+                    yield self._fallback_synthesis(messages, query)
+                    return
+
+                for raw_line in resp.iter_lines(decode_unicode=True):
+                    if not raw_line:
+                        continue
+                    line = raw_line.strip()
+                    if line.startswith("data:"):
+                        line = line[len("data:"):].strip()
+                    if line == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(line)
+                    except (ValueError, json.JSONDecodeError):
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    if "error" in chunk:
+                        self._inc_metric("qwen_failure")
+                        break
+                    # OpenAI delta
+                    delta_text = ""
+                    choices = chunk.get("choices")
+                    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                        delta = choices[0].get("delta") or {}
+                        if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                            delta_text = delta["content"]
+                    elif chunk.get("type") == "token" and isinstance(chunk.get("content"), str):
+                        delta_text = chunk["content"]
+                    elif isinstance(chunk.get("response"), str):
+                        delta_text = chunk["response"]
+                    if delta_text:
+                        emitted_any = True
+                        yield delta_text
+
+                if emitted_any:
+                    self._inc_metric("qwen_success")
+                else:
+                    self._inc_metric("qwen_failure")
+                    self._inc_metric("fallback_activations")
+                    yield self._fallback_synthesis(messages, query)
+        except requests.exceptions.Timeout:
+            self._inc_metric("inference_timeouts")
+            self._inc_metric("qwen_failure")
+            logger.warning("Streaming LLM timed out (%s); emitted_any=%s", redacted_url, emitted_any)
+            if not emitted_any:
+                self._inc_metric("fallback_activations")
+                yield self._fallback_synthesis(messages, query)
+        except GeneratorExit:
+            self._inc_metric("request_cancellations")
+            raise
+        except Exception as exc:
+            self._inc_metric("qwen_failure")
+            logger.warning("Streaming LLM failed (%s): %s", redacted_url, type(exc).__name__)
+            if not emitted_any:
+                self._inc_metric("fallback_activations")
+                yield self._fallback_synthesis(messages, query)
 
     def _fallback_synthesis(self, messages: List[Dict[str, str]], query: str = "") -> str:
         """Graceful fallback when LLM server is temporarily unreachable or offline."""
@@ -1117,5 +1304,7 @@ class CentralOrchestrator:
                 "unsupported_claims": verification.unsupported_claims,
                 "invalid_citations": verification.invalid_citations,
                 "task_requirements": [t.value for t in plan.task_requirements],
+                "llm_fallback_used": self._last_synthesis_fallback,
+                "llm_metrics": self.get_llm_metrics(),
             },
         )
