@@ -402,6 +402,28 @@ jobs:
           rm -f deployment.tar.gz
           chmod 600 .env.production
 
+          # Ensure internal CPU inference gateway key & URL exist in .env.production
+          # without printing secrets or overwriting admin-provided values.
+          if ! grep -q '^INFERENCE_GATEWAY_API_KEY=.\+' .env.production; then
+            if [ ! -s release_history/.inference_gateway_key ]; then
+              python3 -c "import secrets; print(secrets.token_hex(32))" > release_history/.inference_gateway_key
+              chmod 600 release_history/.inference_gateway_key
+            fi
+            GW_KEY=\$(cat release_history/.inference_gateway_key)
+            printf '\nINFERENCE_GATEWAY_API_KEY=%s\n' "\$GW_KEY" >> .env.production
+          fi
+          grep -q '^UNIGURU_LLM_URL=' .env.production || printf 'UNIGURU_LLM_URL=http://uniguru-inference-gateway:8001/v1/chat/completions\n' >> .env.production
+          grep -q '^UNIGURU_LLM_MODEL=' .env.production || printf 'UNIGURU_LLM_MODEL=uniguru-qwen2.5-7b-edu\n' >> .env.production
+          grep -q '^UNIGURU_LLM_READ_TIMEOUT=' .env.production || printf 'UNIGURU_LLM_READ_TIMEOUT=180.0\n' >> .env.production
+          grep -q '^UNIGURU_MAX_NEW_TOKENS=' .env.production || printf 'UNIGURU_MAX_NEW_TOKENS=1024\n' >> .env.production
+          grep -q '^MODEL_INFERENCE_THREADS=' .env.production || printf 'MODEL_INFERENCE_THREADS=2\n' >> .env.production
+          grep -q '^MODEL_MAX_CONCURRENT_GENERATIONS=' .env.production || printf 'MODEL_MAX_CONCURRENT_GENERATIONS=1\n' >> .env.production
+          grep -q '^MODEL_CONTEXT_LENGTH=' .env.production || printf 'MODEL_CONTEXT_LENGTH=4096\n' >> .env.production
+          grep -q '^MODEL_QUEUE_CAPACITY=' .env.production || printf 'MODEL_QUEUE_CAPACITY=16\n' >> .env.production
+          grep -q '^MODEL_UPDATE_ENABLED=' .env.production || printf 'MODEL_UPDATE_ENABLED=false\n' >> .env.production
+          grep -q '^MODEL_UPDATE_STARTUP_CHECK=' .env.production || printf 'MODEL_UPDATE_STARTUP_CHECK=false\n' >> .env.production
+          chmod 600 .env.production
+
           # -----------------------------------------------
           # Docker diagnostics
           # -----------------------------------------------
