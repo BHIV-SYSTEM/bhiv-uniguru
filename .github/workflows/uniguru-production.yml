@@ -571,11 +571,51 @@ jobs:
           # Validate Nginx configuration after recreation
           # -----------------------------------------------
 
-          echo "Validating Nginx configuration..."
+          validate_nginx_config() {
+            echo "Validating Nginx configuration..."
+            NGINX_RUNNING="false"
+            for _ in \$(seq 1 5); do
+              NGINX_RUNNING=\$(docker inspect --format='{{.State.Running}}' uniguru-nginx 2>/dev/null || echo "false")
+              if [ "\$NGINX_RUNNING" = "true" ]; then
+                break
+              fi
+              sleep 2
+            done
 
-          docker exec uniguru-nginx nginx -t
+            set +e
+            NGINX_OUTPUT=\$(docker compose \
+              --env-file .env.production \
+              -f docker-compose.production.yml \
+              -f docker-compose.cpu-inference.yml \
+              --profile cpu-inference \
+              exec -T uniguru-nginx nginx -t 2>&1)
+            NGINX_EXIT=\$?
+            set -e
 
-          echo "Nginx configuration is valid."
+            if [ -n "\$NGINX_OUTPUT" ]; then
+              echo "\$NGINX_OUTPUT"
+            fi
+
+            if [ "\$NGINX_EXIT" -ne 0 ]; then
+              echo "::error::Nginx configuration validation failed with exit code \$NGINX_EXIT."
+              docker inspect \
+                --format='uniguru-nginx state: Status={{.State.Status}} Running={{.State.Running}} Restarting={{.State.Restarting}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' \
+                uniguru-nginx 2>/dev/null || true
+              docker compose \
+                --env-file .env.production \
+                -f docker-compose.production.yml \
+                -f docker-compose.cpu-inference.yml \
+                --profile cpu-inference \
+                ps uniguru-nginx 2>/dev/null || true
+              echo "Last 100 lines of uniguru-nginx logs:"
+              docker logs --tail=100 uniguru-nginx 2>&1 || true
+              exit "\$NGINX_EXIT"
+            fi
+
+            echo "Nginx configuration is valid."
+          }
+
+          validate_nginx_config
 
           # -----------------------------------------------
           # Health check
@@ -895,7 +935,47 @@ jobs:
           # Validate Nginx configuration
           # -----------------------------------------------
 
-          docker exec uniguru-nginx nginx -t
+          echo "Validating Nginx configuration..."
+          NGINX_RUNNING="false"
+          for _ in \$(seq 1 5); do
+            NGINX_RUNNING=\$(docker inspect --format='{{.State.Running}}' uniguru-nginx 2>/dev/null || echo "false")
+            if [ "\$NGINX_RUNNING" = "true" ]; then
+              break
+            fi
+            sleep 2
+          done
+
+          set +e
+          NGINX_OUTPUT=\$(docker compose \
+            --env-file .env.production \
+            -f docker-compose.production.yml \
+            -f docker-compose.cpu-inference.yml \
+            --profile cpu-inference \
+            exec -T uniguru-nginx nginx -t 2>&1)
+          NGINX_EXIT=\$?
+          set -e
+
+          if [ -n "\$NGINX_OUTPUT" ]; then
+            echo "\$NGINX_OUTPUT"
+          fi
+
+          if [ "\$NGINX_EXIT" -ne 0 ]; then
+            echo "::error::Rollback Nginx configuration validation failed with exit code \$NGINX_EXIT."
+            docker inspect \
+              --format='uniguru-nginx state: Status={{.State.Status}} Running={{.State.Running}} Restarting={{.State.Restarting}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' \
+              uniguru-nginx 2>/dev/null || true
+            docker compose \
+              --env-file .env.production \
+              -f docker-compose.production.yml \
+              -f docker-compose.cpu-inference.yml \
+              --profile cpu-inference \
+              ps uniguru-nginx 2>/dev/null || true
+            echo "Last 100 lines of uniguru-nginx logs:"
+            docker logs --tail=100 uniguru-nginx 2>&1 || true
+            exit "\$NGINX_EXIT"
+          fi
+
+          echo "Nginx configuration is valid."
 
           echo "Waiting for rollback health..."
 
