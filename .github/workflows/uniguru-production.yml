@@ -540,13 +540,19 @@ jobs:
 
           echo "Starting UniGuru deployment..."
 
-          timeout 600s docker compose \
+          if ! timeout 600s docker compose \
             --env-file .env.production \
             -f docker-compose.production.yml \
             -f docker-compose.cpu-inference.yml \
             --profile cpu-inference \
             up -d \
-            --remove-orphans
+            --remove-orphans; then
+            echo "::error::docker compose up -d failed. Capturing container status and llama-server diagnostics..."
+            docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.cpu-inference.yml --profile cpu-inference ps -a || true
+            docker inspect --format='{{json .State.Health}}' uniguru-llama-server 2>/dev/null || true
+            docker logs --tail=100 uniguru-llama-server 2>&1 || true
+            exit 1
+          fi
 
           # Recreate nginx + app containers when app images change, without blindly restarting llama-server
           timeout 300s docker compose \
