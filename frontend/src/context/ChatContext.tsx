@@ -43,6 +43,7 @@ interface ChatContextType {
   renameChat: (chatId: string, newTitle: string) => Promise<void>;
   ensureActiveChat: () => Promise<void>;
   createNewChatManually: (guruId?: string) => Promise<void>;
+  registerChat: (chat: ChatSession) => void;
 }
 
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
@@ -374,6 +375,23 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
     }
   };
 
+  const registerChat = (chat: ChatSession) => {
+    if (!chat?.id) return;
+    setChatSessions(prev => {
+      const exists = prev.some(c => c.id === chat.id);
+      if (exists) {
+        return prev.map(c => (c.id === chat.id ? { ...c, ...chat } : c));
+      }
+      return [{ ...chat, isActive: chat.isActive ?? true }, ...prev];
+    });
+    setCurrentChatId(chat.id);
+    try {
+      localStorage.setItem('uniguru_current_chat_id', chat.id);
+    } catch {
+      // Ignore storage failures
+    }
+  };
+
   const getCurrentChat = (): ChatSession | null => {
     return chatSessions.find(chat => chat.id === currentChatId) || null;
   };
@@ -396,6 +414,7 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
     renameChat,
     ensureActiveChat,
     createNewChatManually,
+    registerChat,
     getCurrentChat,
     getChatsByGuru,
     initializeChats

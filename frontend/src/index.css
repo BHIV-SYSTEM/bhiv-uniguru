@@ -2,6 +2,145 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Rich Markdown & KaTeX equation styling for assistant responses */
+.uniguru-markdown .katex-display {
+  margin: 0.9rem 0;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 0.5rem;
+  max-width: 100%;
+}
+
+.uniguru-markdown .katex {
+  font-size: 1.05em;
+  color: #f1f5f9;
+}
+
+.uniguru-markdown ul ul,
+.uniguru-markdown ol ol,
+.uniguru-markdown ul ol,
+.uniguru-markdown ol ul {
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.uniguru-markdown input[type="checkbox"] {
+  accent-color: #a855f7;
+  margin-right: 0.45rem;
+}
+
+/* Minimal Clean Glassmorphism Chat UI Surfaces */
+.uniguru-user-bubble {
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.86) 0%, rgba(79, 70, 229, 0.82) 55%, rgba(8, 145, 178, 0.78) 100%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(196, 181, 253, 0.3);
+  box-shadow: 0 8px 24px -6px rgba(15, 23, 42, 0.48);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+[data-cosmos-theme="black"] .uniguru-user-bubble {
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.9) 0%, rgba(15, 23, 42, 0.95) 55%, rgba(2, 6, 23, 0.98) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.7);
+}
+
+.uniguru-user-bubble:hover {
+  box-shadow: 0 10px 28px -6px rgba(109, 40, 217, 0.36);
+}
+
+[data-cosmos-theme="black"] .uniguru-user-bubble:hover {
+  box-shadow: 0 10px 28px -6px rgba(56, 189, 248, 0.25);
+}
+
+.uniguru-bot-surface {
+  background: rgba(20, 14, 42, 0.72);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(167, 139, 250, 0.16);
+  border-left: 2.5px solid rgba(167, 139, 250, 0.55);
+  box-shadow: 0 8px 30px -10px rgba(0, 0, 0, 0.5);
+  transition: background 0.3s ease, border-color 0.3s ease;
+}
+
+[data-cosmos-theme="black"] .uniguru-bot-surface {
+  background: rgba(10, 10, 15, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-left: 2.5px solid rgba(56, 189, 248, 0.65);
+  box-shadow: 0 8px 30px -10px rgba(0, 0, 0, 0.8);
+}
+
+.uniguru-glass-composer {
+  background: rgba(20, 14, 42, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(167, 139, 250, 0.24);
+  box-shadow: 0 12px 36px -8px rgba(0, 0, 0, 0.58);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+[data-cosmos-theme="black"] .uniguru-glass-composer {
+  background: rgba(8, 8, 12, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 36px -8px rgba(0, 0, 0, 0.75);
+}
+
+.uniguru-glass-composer:focus-within {
+  border-color: rgba(167, 139, 250, 0.52);
+  box-shadow: 0 14px 40px -8px rgba(88, 28, 135, 0.32), 0 0 0 1px rgba(167, 139, 250, 0.18);
+}
+
+[data-cosmos-theme="black"] .uniguru-glass-composer:focus-within {
+  border-color: rgba(56, 189, 248, 0.5);
+  box-shadow: 0 14px 40px -8px rgba(14, 165, 233, 0.25), 0 0 0 1px rgba(56, 189, 248, 0.2);
+}
+
+.uniguru-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.5rem;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #cbd5e1;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.uniguru-action-btn:hover {
+  background: rgba(139, 92, 246, 0.2);
+  border-color: rgba(167, 139, 250, 0.35);
+  color: #f8fafc;
+}
+
+@keyframes uniguruMsgEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.uniguru-msg-enter {
+  animation: uniguruMsgEnter 0.18s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uniguru-msg-enter,
+  .uniguru-user-bubble,
+  .uniguru-glass-composer,
+  .uniguru-action-btn {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 /* Ensure black background is maintained */
 html, body {
   background-color: #000000 !important;

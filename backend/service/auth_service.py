@@ -13,7 +13,7 @@ import os
 import secrets
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, Optional
@@ -24,6 +24,37 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from service.mongodb import get_mongo_database, migration_marker, record_migration
 
 logger = logging.getLogger("uniguru.service.auth_service")
+
+_COMMON_WEAK_PASSWORDS = {
+    "1234567890", "password123", "password1234", "qwerty12345", "1111111111",
+    "admin12345", "letmein1234", "welcome1234", "iloveyou123", "abc1234567",
+}
+
+
+def _min_password_length() -> int:
+    try:
+        return max(8, int(os.getenv("UNIGURU_MIN_PASSWORD_LENGTH", "10")))
+    except ValueError:
+        return 10
+
+
+def _session_ttl_seconds() -> int:
+    try:
+        return max(300, int(os.getenv("UNIGURU_SESSION_TTL_SECONDS", str(24 * 3600))))
+    except ValueError:
+        return 24 * 3600
+
+
+def _hash_session_token(token: str) -> str:
+    return hashlib.sha256(token.strip().encode("utf-8")).hexdigest()
+
+
+def _validate_password_policy(password: str) -> None:
+    min_len = _min_password_length()
+    if not isinstance(password, str) or len(password) < min_len:
+        raise ValueError(f"Password must be at least {min_len} characters")
+    if password.strip().lower() in _COMMON_WEAK_PASSWORDS or len(set(password)) < 3:
+        raise ValueError("Password is too common or weak. Please choose a stronger password.")
 
 
 def default_legacy_user_db_path() -> Path:
@@ -244,12 +275,14 @@ class LocalAuthService:
 
         if "@" not in norm_email or "." not in norm_email.split("@")[-1]:
             raise ValueError("Please enter a valid email address")
-        if len(password) < 6:
-            raise ValueError("Password must be at least 6 characters")
+        _validate_password_policy(password)
 
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        expires_iso = (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
         user_id = str(uuid.uuid4())
         token = secrets.token_hex(32)
+        token_hash = _hash_session_token(token)
         pwd_hash = self._hash_password(password)
 
         self._ensure_ready()
@@ -262,7 +295,7 @@ class LocalAuthService:
                 "created_at": now_iso,
                 "is_active": True,
             }
-            session = {"_id": token, "user_id": user_id, "created_at": now_iso}
+            session = {"_id": token_hash, "user_id": user_id, "created_at": now_iso, "expires_at": expires_iso}
             try:
                 self._database["users"].insert_one(user)
             except DuplicateKeyError as exc:
@@ -283,8 +316,8 @@ class LocalAuthService:
                     (user_id, norm_email, norm_name, pwd_hash, now_iso),
                 )
                 conn.execute(
-                    "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
-                    (token, user_id, now_iso),
+                    "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                    (token_hash, user_id, now_iso, expires_iso),
                 )
                 conn.commit()
 
@@ -304,7 +337,10 @@ class LocalAuthService:
 
         self._ensure_ready()
         token = secrets.token_hex(32)
-        now_iso = datetime.now(timezone.utc).isoformat()
+        token_hash = _hash_session_token(token)
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        expires_iso = (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
 
         if self._use_mongo and self._database is not None:
             user = self._database["users"].find_one({"email": norm_email})
@@ -315,9 +351,10 @@ class LocalAuthService:
 
             self._database["sessions"].insert_one(
                 {
-                    "_id": token,
+                    "_id": token_hash,
                     "user_id": user["_id"],
                     "created_at": now_iso,
+                    "expires_at": expires_iso,
                 }
             )
             return {
@@ -340,9 +377,10 @@ class LocalAuthService:
                 if not self._verify_password(password, row["password_hash"] or ""):
                     raise ValueError("Invalid email or password")
 
+                conn.execute("DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at <= ?", (now_iso,))
                 conn.execute(
-                    "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
-                    (token, row["id"], now_iso),
+                    "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                    (token_hash, row["id"], now_iso, expires_iso),
                 )
                 conn.commit()
                 return {
@@ -355,36 +393,61 @@ class LocalAuthService:
                     "token": token,
                 }
 
-    def verify_google_token(self, google_token: str) -> Dict[str, Any]:
-        """Verify Google OAuth token and issue a local session token."""
-        if not google_token:
+    def verify_google_token(
+        self,
+        google_token: str,
+        client_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Cryptographically verify a Google ID token and issue a local session token."""
+        if not google_token or not isinstance(google_token, str) or not google_token.strip():
             raise ValueError("Google token is required")
 
+        expected_audience = (
+            client_id
+            or os.getenv("GOOGLE_CLIENT_ID")
+            or os.getenv("UNIGURU_GOOGLE_CLIENT_ID")
+            or os.getenv("VITE_GOOGLE_CLIENT_ID")
+            or ""
+        ).strip()
+        if not expected_audience:
+            raise ValueError("Google OAuth client ID is not configured on the server")
+
         try:
-            parts = google_token.split(".")
-            if len(parts) >= 2:
-                payload_b64 = parts[1]
-                padding = 4 - len(payload_b64) % 4
-                if padding != 4:
-                    payload_b64 += "=" * padding
-                decoded = base64.urlsafe_b64decode(payload_b64)
-                data = json.loads(decoded)
-                sub = str(data.get("sub") or uuid.uuid4())
-                email = str(data.get("email") or f"google_{sub}@gmail.com").strip().lower()
-                name = str(data.get("name") or data.get("full_name") or email.split("@")[0].title())
-            else:
-                sub = str(uuid.uuid4())
-                email = f"google_user_{sub[:8]}@gmail.com"
-                name = "Google User"
-        except (ValueError, TypeError, json.JSONDecodeError) as exc:
-            logger.warning("Could not decode Google token claims: %s", exc)
-            sub = str(uuid.uuid4())
-            email = f"google_user_{sub[:8]}@gmail.com"
-            name = "Google User"
+            from google.auth.transport import requests as google_requests
+            from google.oauth2 import id_token as google_id_token
+
+            idinfo = google_id_token.verify_oauth2_token(
+                google_token.strip(),
+                google_requests.Request(),
+                audience=expected_audience,
+            )
+        except Exception as exc:
+            logger.warning("Google ID token cryptographic verification failed: %s", type(exc).__name__)
+            raise ValueError("Invalid or expired Google ID token") from exc
+
+        if not isinstance(idinfo, dict):
+            raise ValueError("Invalid Google ID token payload")
+
+        issuer = str(idinfo.get("iss") or "").strip()
+        if issuer not in ("accounts.google.com", "https://accounts.google.com"):
+            raise ValueError("Invalid Google ID token issuer")
+
+        if idinfo.get("email_verified") is False:
+            raise ValueError("Google account email is not verified")
+
+        sub = str(idinfo.get("sub") or "").strip()
+        email = str(idinfo.get("email") or "").strip().lower()
+        if not sub or not email or "@" not in email:
+            raise ValueError("Google ID token missing required identity claims")
+
+        name = str(idinfo.get("name") or idinfo.get("given_name") or email.split("@")[0].title()).strip()
 
         self._ensure_ready()
         token = secrets.token_hex(32)
-        now_iso = datetime.now(timezone.utc).isoformat()
+        token_hash = _hash_session_token(token)
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        expires_iso = (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
 
         if self._use_mongo and self._database is not None:
             user = self._database["users"].find_one({"email": email})
@@ -411,9 +474,10 @@ class LocalAuthService:
 
             self._database["sessions"].insert_one(
                 {
-                    "_id": token,
+                    "_id": token_hash,
                     "user_id": user_id,
                     "created_at": now_iso,
+                    "expires_at": expires_iso,
                 }
             )
             return {
@@ -439,8 +503,8 @@ class LocalAuthService:
                         (user_id, email, user_name, now_iso),
                     )
                 conn.execute(
-                    "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
-                    (token, user_id, now_iso),
+                    "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                    (token_hash, user_id, now_iso, expires_iso),
                 )
                 conn.commit()
                 return {
@@ -454,17 +518,43 @@ class LocalAuthService:
                 }
 
     def verify_token(self, token: str) -> Optional[Dict[str, Any]]:
-        """Verify an authentication bearer token and return user identity."""
+        """Verify an authentication bearer token (hashed + expiration enforced) and return user identity."""
         if not token or not token.strip():
             return None
 
         self._ensure_ready()
         clean_token = token.strip()
+        token_hash = _hash_session_token(clean_token)
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
 
         if self._use_mongo and self._database is not None:
-            session = self._database["sessions"].find_one({"_id": clean_token})
+            session = self._database["sessions"].find_one({"_id": token_hash})
+            if session is None:
+                # Safe legacy migration if an existing plaintext token exists
+                legacy = self._database["sessions"].find_one({"_id": clean_token})
+                if legacy is not None:
+                    new_exp = legacy.get("expires_at") or (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
+                    self._database["sessions"].replace_one(
+                        {"_id": token_hash},
+                        {"_id": token_hash, "user_id": legacy["user_id"], "created_at": legacy.get("created_at", now_iso), "expires_at": new_exp},
+                        upsert=True,
+                    )
+                    self._database["sessions"].delete_one({"_id": clean_token})
+                    session = self._database["sessions"].find_one({"_id": token_hash})
             if session is None:
                 return None
+            exp_raw = session.get("expires_at")
+            if exp_raw:
+                try:
+                    exp_dt = exp_raw if isinstance(exp_raw, datetime) else datetime.fromisoformat(str(exp_raw))
+                    if exp_dt.tzinfo is None:
+                        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                    if exp_dt <= now_dt:
+                        self._database["sessions"].delete_one({"_id": token_hash})
+                        return None
+                except ValueError:
+                    pass
             user = self._database["users"].find_one(
                 {"_id": session["user_id"], "is_active": True}
             )
@@ -475,16 +565,33 @@ class LocalAuthService:
             try:
                 with self._connect_sqlite() as conn:
                     row = conn.execute(
-                        """SELECT u.id, u.email, u.name, u.is_active
+                        """SELECT s.token AS s_token, s.expires_at, u.id, u.email, u.name, u.is_active
                            FROM sessions s
                            JOIN users u ON s.user_id = u.id
-                           WHERE s.token = ?""",
-                        (clean_token,),
+                           WHERE s.token = ? OR s.token = ?""",
+                        (token_hash, clean_token),
                     ).fetchone()
-                    if row and row["is_active"]:
-                        return {"id": row["id"], "email": row["email"], "name": row["name"]}
+                    if not row or not row["is_active"]:
+                        return None
+                    if row["expires_at"]:
+                        exp_dt = datetime.fromisoformat(row["expires_at"])
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                        if exp_dt <= now_dt:
+                            conn.execute("DELETE FROM sessions WHERE token = ?", (row["s_token"],))
+                            conn.commit()
+                            return None
+                    if row["s_token"] == clean_token and clean_token != token_hash:
+                        # Migrate legacy plaintext session row to hashed + expiring
+                        new_exp = row["expires_at"] or (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
+                        conn.execute(
+                            "UPDATE sessions SET token = ?, expires_at = ? WHERE token = ?",
+                            (token_hash, new_exp, clean_token),
+                        )
+                        conn.commit()
+                    return {"id": row["id"], "email": row["email"], "name": row["name"]}
             except Exception as exc:
-                logger.warning("Session token verification failed: %s", exc)
+                logger.warning("Session token verification failed: %s", type(exc).__name__)
             return None
     
     def create_password_reset_token(self, email: str) -> Optional[str]:
@@ -540,8 +647,9 @@ class LocalAuthService:
 
     def reset_password(self, token: str, new_password: str) -> bool:
         """Consume a valid reset token and update the user's password."""
-        if not token or len(new_password) < 6:
-            raise ValueError("Invalid token or password must be at least 6 characters")
+        if not token:
+            raise ValueError("Invalid token or password")
+        _validate_password_policy(new_password)
 
         self._ensure_ready()
 
@@ -628,12 +736,13 @@ class LocalAuthService:
             return True
         self._ensure_ready()
         clean_token = token.strip()
+        token_hash = _hash_session_token(clean_token)
         if self._use_mongo and self._database is not None:
-            self._database["sessions"].delete_one({"_id": clean_token})
+            self._database["sessions"].delete_many({"_id": {"$in": [token_hash, clean_token]}})
         else:
             try:
                 with self._connect_sqlite() as conn:
-                    conn.execute("DELETE FROM sessions WHERE token = ?", (clean_token,))
+                    conn.execute("DELETE FROM sessions WHERE token = ? OR token = ?", (token_hash, clean_token))
                     conn.commit()
             except Exception as exc:
                 logger.error("Error during session logout: %s", exc)

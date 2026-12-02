@@ -183,14 +183,18 @@ export const sendChatRequest = async (
   generateAudio?: boolean
 ) => {
   try {
-    const response = await axios.post(`/chat/new`, {
-      message,
-      chatbotId,
-      userId,
-      chatId, // Include chatId to specify which chat to send message to
-      context: context || [],
-      generateAudio: generateAudio || false
-    });
+    const response = await axios.post(
+      `/chat/new`,
+      {
+        message,
+        chatbotId,
+        userId,
+        chatId, // Include chatId to specify which chat to send message to
+        context: context || [],
+        generateAudio: generateAudio || false
+      },
+      { timeout: 90000 }
+    );
     return response.data; // Ensure this returns the necessary data for your component
   } catch (error) {
     console.error("Failed to send chat request:", error);
@@ -543,6 +547,7 @@ export const uploadDocumentFile = async (file: File, chatId?: string) => {
     }
     const response = await axios.post("/chat/upload", formData, {
       headers: { "Content-Type": "multipart/form-data" },
+      timeout: 90000,
     });
     return response.data;
   } catch (error) {
@@ -558,6 +563,7 @@ export const readPdf = async (file: File) => {
 
     const response = await axios.post("/feature/pdf/r", formData, {
       headers: { "Content-Type": "multipart/form-data" },
+      timeout: 90000,
     });
 
     console.log(response.data.message);
@@ -605,6 +611,7 @@ export const scanImageText = async (file: File) => {
 
     const response = await axios.post("/feature/image/s", formData, {
       headers: { "Content-Type": "multipart/form-data" },
+      timeout: 60000,
     });
     console.log(response.data);
     return response.data; // Return the extracted text

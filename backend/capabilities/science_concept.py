@@ -38,6 +38,11 @@ class ScienceConceptEngine:
         return None
 
     def _handle_h2o(self, q_lower: str, lang: str) -> Optional[Dict[str, Any]]:
+        # If query asks for deep conceptual reasoning (e.g. polarity, dipole moment, molecular geometry),
+        # delegate to central LLM for a comprehensive scientific explanation
+        if re.search(r"\b(why|how|polar|polarity|dipole|geometry|angle|shape|charge|orbital)\b", q_lower):
+            return None
+
         is_water_formula = ("h2o" in q_lower or "h₂o" in q_lower or 
                             ("water" in q_lower and ("formula" in q_lower or "chemical" in q_lower)) or
                             (("पानी" in q_lower or "जल" in q_lower) and ("सूत्र" in q_lower or "रासायनिक" in q_lower)) or
@@ -83,6 +88,10 @@ class ScienceConceptEngine:
         return None
 
     def _handle_photosynthesis(self, q_lower: str, lang: str) -> Optional[Dict[str, Any]]:
+        # If query asks for deep biochemical mechanisms (e.g. Calvin cycle, light reactions, comparisons), delegate to LLM
+        if re.search(r"\b(light reaction|dark reaction|calvin cycle|cellular respiration|compare|mechanism|electron transport|thylakoid|atp|nadph|steps|complex)\b", q_lower):
+            return None
+
         if "photosynthesis" in q_lower or "प्रकाशसंश्लेषण" in q_lower or "प्रकाश संश्लेषण" in q_lower:
             if lang == "mr" or "प्रकाशसंश्लेषण" in q_lower:
                 answer = (

@@ -2,6 +2,7 @@ from __future__ import annotations
 import smtplib
 from email.message import EmailMessage
 import hashlib
+import hmac
 import asyncio
 import json
 import logging
@@ -22,11 +23,19 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# Ensure backend and project root directories are in sys.path
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+_PROJECT_ROOT = _BACKEND_DIR.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 # Load .env file at module import time
-_env_path = Path(__file__).parent.parent / ".env"
+_env_path = _BACKEND_DIR / ".env"
 if _env_path.exists():
     load_dotenv(_env_path)
     print(f"[OK] Loaded environment from: {_env_path}")
@@ -251,6 +260,75 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _merge_conversation_history(
+    chat: Optional[Dict[str, Any]],
+    request_body: Dict[str, Any],
+    exclude_last: bool = False,
+) -> List[Dict[str, Any]]:
+    """Build ordered conversation history from stored chat messages, falling back to request context."""
+    chat_msgs = list(chat.get("messages", [])) if chat else []
+    if exclude_last and chat_msgs:
+        chat_msgs = chat_msgs[:-1]
+    if chat_msgs:
+        return chat_msgs
+
+    raw_ctx = request_body.get("context")
+    if not isinstance(raw_ctx, list):
+        return []
+    normalized: List[Dict[str, Any]] = []
+    for item in raw_ctx[-12:]:
+        if not isinstance(item, dict):
+            continue
+        content = str(item.get("content") or item.get("text") or "").strip()
+        if not content:
+            continue
+        sender_raw = str(item.get("sender") or item.get("role") or "user").strip().lower()
+        sender = "user" if sender_raw == "user" else "bot"
+        normalized.append({
+            "sender": sender,
+            "content": content,
+            "timestamp": str(item.get("timestamp") or _utc_now_iso()),
+        })
+    return normalized
+
+
+_INTERNAL_DIAGNOSTIC_KEYS = (
+    "trace_id",
+    "confidence_breakdown",
+    "consensus_analysis",
+    "retrieval_truth_payload",
+    "interpretation_payload",
+    "truth_interpretation_link",
+    "semantic_memory",
+    "multi_hop_traversal",
+    "matched_signals",
+    "rejected_signals",
+    "semantic_path",
+    "downstream_execution",
+    "bucket_proof",
+    "output_contract",
+    "retrieval_trace",
+)
+
+
+def _is_debug_diagnostics_requested(raw_request: Request, request_body: Optional[Dict[str, Any]] = None) -> bool:
+    header_val = str(raw_request.headers.get("X-UniGuru-Debug") or "").strip().lower()
+    if header_val in {"1", "true", "yes", "on"}:
+        return True
+    if request_body and str(request_body.get("debug") or "").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    return False
+
+
+def _filter_user_facing_metadata(
+    full_metadata: Dict[str, Any],
+    include_diagnostics: bool = False,
+) -> Dict[str, Any]:
+    if include_diagnostics:
+        return dict(full_metadata)
+    return {k: v for k, v in full_metadata.items() if k not in _INTERNAL_DIAGNOSTIC_KEYS}
+
+
 def _serialize_chat_session(chat: Dict[str, Any], include_messages: bool = False) -> Dict[str, Any]:
     payload = {
         "id": chat["id"],
@@ -418,8 +496,6 @@ def _emit_security_audit(event: str, actor: str, resource: str, outcome: str, me
 
 
 def _enforce_service_auth(request: Request) -> Optional[JWTClaims]:
-    if _is_pytest_runtime():
-        return None
     if not _API_AUTH_REQUIRED:
         return None
     token = _extract_service_token(request)
@@ -598,17 +674,52 @@ def _status_group(code: int) -> str:
     return "5xx"
 
 
-def _is_rate_limited(client_id: str) -> bool:
+_AUTH_RATE_LIMIT_MAX_REQUESTS = int(os.getenv("UNIGURU_AUTH_RATE_LIMIT_MAX_REQUESTS", "10"))
+_UPLOAD_RATE_LIMIT_MAX_REQUESTS = int(os.getenv("UNIGURU_UPLOAD_RATE_LIMIT_MAX_REQUESTS", "20"))
+_TRUST_PROXY_HEADERS = os.getenv("UNIGURU_TRUST_PROXY_HEADERS", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _resolve_client_ip(request: Request) -> str:
+    if _TRUST_PROXY_HEADERS:
+        real_ip = (request.headers.get("X-Real-IP") or "").strip()
+        if real_ip:
+            return real_ip
+        fwd = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        if fwd:
+            return fwd
+    return request.client.host if request.client else "unknown"
+
+
+def _rate_limit_rule_for_path(path: str) -> Optional[tuple[str, int]]:
+    p = path.rstrip("/") or "/"
+    if p in {
+        "/user/login",
+        "/user/signup",
+        "/user/forgot-password",
+        "/user/reset-password",
+        "/auth/google/token",
+    }:
+        return ("auth", _AUTH_RATE_LIMIT_MAX_REQUESTS)
+    if p == "/chat/upload" or p.startswith("/feature/"):
+        return ("upload", _UPLOAD_RATE_LIMIT_MAX_REQUESTS)
+    if p in {"/ask", "/voice/query", "/new_rag", "/new_query"} or p.startswith("/chat/"):
+        return ("api", _RATE_LIMIT_MAX_REQUESTS)
+    return None
+
+
+def _is_rate_limited(bucket_key: str, limit: Optional[int] = None) -> tuple[bool, int]:
+    max_req = limit if limit is not None else _RATE_LIMIT_MAX_REQUESTS
     now = time.time()
     window_floor = now - _RATE_LIMIT_WINDOW_SECONDS
     with _BUCKET_LOCK:
-        bucket = _RATE_LIMIT_BUCKET[client_id]
+        bucket = _RATE_LIMIT_BUCKET[bucket_key]
         while bucket and bucket[0] < window_floor:
             bucket.popleft()
-        if len(bucket) >= _RATE_LIMIT_MAX_REQUESTS:
-            return True
+        if len(bucket) >= max_req:
+            retry_after = max(1, int(_RATE_LIMIT_WINDOW_SECONDS - (now - bucket[0])) + 1) if bucket else _RATE_LIMIT_WINDOW_SECONDS
+            return True, retry_after
         bucket.append(now)
-    return False
+    return False, 0
 
 
 def _record_ask_metrics(
@@ -875,9 +986,13 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 @app.middleware("http")
 async def observability_and_throttle(request: Request, call_next):
     started = time.perf_counter()
-    if request.url.path.rstrip("/") == "/ask":
-        client_id = request.client.host if request.client else "unknown"
-        if _is_rate_limited(client_id):
+    rate_rule = _rate_limit_rule_for_path(request.url.path)
+    applied_limit = _RATE_LIMIT_MAX_REQUESTS
+    if rate_rule is not None:
+        scope_name, applied_limit = rate_rule
+        client_id = _resolve_client_ip(request)
+        limited, retry_after = _is_rate_limited(f"{scope_name}:{client_id}", limit=applied_limit)
+        if limited:
             with _METRICS_LOCK:
                 _METRICS["rate_limited_total"] += 1
                 _METRICS["requests_total"] += 1
@@ -888,6 +1003,7 @@ async def observability_and_throttle(request: Request, call_next):
                 payload={
                     "request_id": str(uuid.uuid4()),
                     "client_ip": client_id,
+                    "scope": scope_name,
                     "path": request.url.path,
                 },
             )
@@ -895,7 +1011,8 @@ async def observability_and_throttle(request: Request, call_next):
                 status_code=429,
                 content={"detail": "Rate limit exceeded. Try again later."},
                 headers={
-                    "X-RateLimit-Limit": str(_RATE_LIMIT_MAX_REQUESTS),
+                    "Retry-After": str(retry_after),
+                    "X-RateLimit-Limit": str(applied_limit),
                     "X-RateLimit-Window-Seconds": str(_RATE_LIMIT_WINDOW_SECONDS),
                 },
             )
@@ -947,9 +1064,25 @@ async def observability_and_throttle(request: Request, call_next):
         except Exception:
             pass  # Never let observability break request handling
 
-    response.headers["X-RateLimit-Limit"] = str(_RATE_LIMIT_MAX_REQUESTS)
+    response.headers["X-RateLimit-Limit"] = str(applied_limit)
     response.headers["X-RateLimit-Window-Seconds"] = str(_RATE_LIMIT_WINDOW_SECONDS)
     response.headers["X-Request-Latency-Ms"] = f"{latency_ms:.2f}"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://accounts.google.com; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https:; "
+        "connect-src 'self' https:; "
+        "frame-ancestors 'none'"
+    )
+    if request.url.path.startswith(("/user/", "/auth/")):
+        response.headers["Cache-Control"] = "no-store"
+    is_https = request.url.scheme == "https" or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+    if is_https:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
@@ -1711,6 +1844,116 @@ def chat_delete_all(request: Request) -> Dict[str, Any]:
     return {"status": "ok", "deleted": deleted}
 
 
+_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
+_CHAT_UPLOAD_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md", ".csv", ".xlsx", ".pptx"}
+_PDF_UPLOAD_EXTENSIONS = {".pdf"}
+_DOC_EXTRACT_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md"}
+_IMAGE_UPLOAD_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff"}
+
+
+def _validate_upload_signature(dest: Path, ext: str, content_type: str) -> Optional[str]:
+    """Validate file magic bytes and MIME consistency. Returns error message or None."""
+    try:
+        header = dest.open("rb").read(16)
+    except OSError as exc:
+        return f"Unable to read uploaded file: {exc}"
+
+    if not header:
+        return "Uploaded file is empty."
+
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if ext == ".pdf":
+        if not header.startswith(b"%PDF"):
+            return "File content does not match PDF signature."
+        if ct and ct not in {"application/pdf", "application/octet-stream", "application/x-pdf"}:
+            return f"Unexpected MIME type '{ct}' for PDF upload."
+    elif ext in {".docx", ".xlsx", ".pptx"}:
+        if not header.startswith(b"PK\x03\x04"):
+            return f"File content does not match Office OpenXML ({ext}) archive signature."
+    elif ext == ".png":
+        if not header.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "File content does not match PNG signature."
+    elif ext in {".jpg", ".jpeg"}:
+        if not header.startswith(b"\xff\xd8\xff"):
+            return "File content does not match JPEG signature."
+    elif ext == ".gif":
+        if not (header.startswith(b"GIF87a") or header.startswith(b"GIF89a")):
+            return "File content does not match GIF signature."
+    elif ext == ".webp":
+        if not (header[:4] == b"RIFF" and header[8:12] == b"WEBP"):
+            return "File content does not match WEBP signature."
+    elif ext == ".bmp":
+        if not header.startswith(b"BM"):
+            return "File content does not match BMP signature."
+    elif ext in {".txt", ".md", ".csv"}:
+        if b"\x00" in header or header.startswith((b"MZ", b"\x7fELF", b"%PDF", b"PK\x03\x04")):
+            return f"Binary or executable payload rejected for text extension '{ext}'."
+    return None
+
+
+async def _save_upload_safely(
+    upload_file: UploadFile,
+    base_dir: Path,
+    allowed_exts: set[str],
+    max_bytes: Optional[int] = None,
+) -> tuple[Path, str]:
+    """
+    Validate filename, extension, traversal, MIME/signature, and streaming size limit.
+    Saves to a server-generated filename inside base_dir.
+    """
+    limit = _MAX_UPLOAD_BYTES if max_bytes is None else max_bytes
+    raw_name = (upload_file.filename or "").strip()
+    if (
+        not raw_name
+        or "\x00" in raw_name
+        or "/" in raw_name
+        or "\\" in raw_name
+        or ":" in raw_name
+        or ".." in Path(raw_name).parts
+    ):
+        raise HTTPException(status_code=400, detail="Invalid or unsafe upload filename.")
+
+    safe_original = Path(raw_name).name
+    ext = Path(safe_original).suffix.lower()
+    if not ext or ext not in allowed_exts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file extension '{ext or 'none'}'. Allowed: {sorted(allowed_exts)}",
+        )
+
+    base_dir.mkdir(parents=True, exist_ok=True)
+    if base_dir.is_symlink():
+        raise HTTPException(status_code=500, detail="Upload storage directory configuration is invalid.")
+    base_resolved = base_dir.resolve()
+
+    storage_name = f"{uuid.uuid4().hex}{ext}"
+    dest = (base_resolved / storage_name).resolve()
+    if not dest.is_relative_to(base_resolved) or dest.is_symlink():
+        raise HTTPException(status_code=400, detail="Resolved upload path escaped permitted directory.")
+
+    total_bytes = 0
+    try:
+        with open(dest, "wb") as buffer:
+            while True:
+                chunk = await upload_file.read(262144)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > limit:
+                    raise HTTPException(status_code=413, detail="Uploaded file exceeds 25 MB maximum size limit.")
+                buffer.write(chunk)
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+
+    sig_err = _validate_upload_signature(dest, ext, upload_file.content_type or "")
+    if sig_err:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=sig_err)
+
+    return dest, safe_original
+
+
 @app.post("/chat/upload", tags=["Chat"], summary="Upload Document For Session RAG")
 async def chat_upload_file(
     file: UploadFile = File(...),
@@ -1719,6 +1962,13 @@ async def chat_upload_file(
 ):
     user_id = _require_user_identity(raw_request)["id"]
     chat_id = (chatId or "").strip()
+    if chat_id:
+        if "/" in chat_id or "\\" in chat_id or ".." in chat_id:
+            raise HTTPException(status_code=400, detail="Invalid chatId")
+        with _CHAT_LOCK:
+            existing_chat = _CHAT_SESSIONS.get(chat_id)
+            if existing_chat and existing_chat.get("userId") != user_id:
+                raise HTTPException(status_code=403, detail="Forbidden: session belongs to another user")
     if not chat_id:
         user_gurus = guru_storage.get_user_gurus(user_id)
         guru_id = user_gurus[0].id if user_gurus else guru_storage.create_guru(
@@ -1727,19 +1977,32 @@ async def chat_upload_file(
             subject="General Knowledge & Indic RAG",
             description="Your universal educational AI assistant."
         ).id
-        created = chat_create({"guruId": guru_id, "title": f"Doc: {file.filename[:30]}", "userId": user_id}, raw_request)
+        safe_title_name = Path((file.filename or "document").strip()).name[:30]
+        created = chat_create({"guruId": guru_id, "title": f"Doc: {safe_title_name}", "userId": user_id}, raw_request)
         chat_id = created["chat"]["id"]
 
-    temp_dir = Path("backend/data/uploaded_docs") / chat_id
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    temp_path = temp_dir / file.filename
-    content = await file.read()
-    with open(temp_path, "wb") as buffer:
-        buffer.write(content)
+    from backend.retrieval.document_rag_manager import UPLOAD_DOCS_DIR, get_document_rag_manager
+    temp_dir = UPLOAD_DOCS_DIR / chat_id
+    temp_path, safe_filename = await _save_upload_safely(file, temp_dir, _CHAT_UPLOAD_EXTENSIONS)
 
-    from backend.retrieval.document_rag_manager import get_document_rag_manager
     mgr = get_document_rag_manager()
-    doc_record = mgr.process_and_index_file(temp_path, session_id=chat_id, custom_file_name=file.filename)
+    try:
+        doc_record = mgr.process_and_index_file(
+            temp_path,
+            session_id=chat_id,
+            custom_file_name=safe_filename,
+            user_id=user_id,
+            allow_anonymous_default=False,
+        )
+    except PermissionError as exc:
+        temp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        temp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        temp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=503, detail=str(exc))
 
     with _CHAT_LOCK:
         chat = _CHAT_SESSIONS.get(chat_id)
@@ -1754,45 +2017,75 @@ async def chat_upload_file(
         "chatId": chat_id,
         "document": doc_record.to_dict(),
         "extractedText": "\n\n".join(c.text for c in doc_record.chunks[:5]),
-        "message": f"Document '{file.filename}' processed and indexed successfully ({doc_record.char_count} chars, {len(doc_record.chunks)} chunks).",
+        "message": f"Document '{safe_filename}' processed and indexed successfully ({doc_record.char_count} chars, {len(doc_record.chunks)} chunks).",
     }
 
 
 @app.post("/feature/pdf/r", tags=["Chat"], summary="Extract Text from PDF")
-async def read_pdf_endpoint(pdf: UploadFile = File(...)):
+async def read_pdf_endpoint(raw_request: Request, pdf: UploadFile = File(...)):
+    _require_user_identity(raw_request)
     temp_dir = Path("backend/data/uploaded_docs/temp")
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    temp_path = temp_dir / pdf.filename
-    content = await pdf.read()
-    with open(temp_path, "wb") as buffer:
-        buffer.write(content)
-
-    from backend.preprocessing.extractor import DocumentExtractor
-    extracted = DocumentExtractor.extract(temp_path)
-    return {
-        "extractedText": extracted.raw_text,
-        "message": "PDF read successfully",
-        "pages": len(extracted.pages),
-    }
+    temp_path, _ = await _save_upload_safely(pdf, temp_dir, _PDF_UPLOAD_EXTENSIONS)
+    try:
+        from backend.preprocessing.extractor import DocumentExtractor
+        extracted = DocumentExtractor.extract(temp_path)
+        return {
+            "extractedText": extracted.raw_text,
+            "message": "PDF read successfully",
+            "pages": len(extracted.pages),
+        }
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 @app.post("/feature/document/extract", tags=["Chat"], summary="Extract Text from Any Supported Document (PDF, DOCX, TXT, MD)")
-async def extract_document_endpoint(file: UploadFile = File(...)):
+async def extract_document_endpoint(raw_request: Request, file: UploadFile = File(...)):
+    _require_user_identity(raw_request)
     temp_dir = Path("backend/data/uploaded_docs/temp")
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    temp_path = temp_dir / file.filename
-    content = await file.read()
-    with open(temp_path, "wb") as buffer:
-        buffer.write(content)
+    temp_path, safe_name = await _save_upload_safely(file, temp_dir, _DOC_EXTRACT_EXTENSIONS)
+    try:
+        from backend.preprocessing.extractor import DocumentExtractor
+        extracted = DocumentExtractor.extract(temp_path)
+        return {
+            "extractedText": extracted.raw_text,
+            "message": f"{extracted.file_type.upper()} read successfully",
+            "file_name": safe_name,
+            "char_count": len(extracted.raw_text),
+        }
+    finally:
+        temp_path.unlink(missing_ok=True)
 
-    from backend.preprocessing.extractor import DocumentExtractor
-    extracted = DocumentExtractor.extract(temp_path)
-    return {
-        "extractedText": extracted.raw_text,
-        "message": f"{extracted.file_type.upper()} read successfully",
-        "file_name": file.filename,
-        "char_count": len(extracted.raw_text),
-    }
+
+@app.post("/feature/image/s", tags=["Chat"], summary="Extract Text from Image (OCR)")
+async def scan_image_text_endpoint(raw_request: Request, image: UploadFile = File(...)):
+    _require_user_identity(raw_request)
+    temp_dir = Path("backend/data/uploaded_docs/temp")
+    temp_path, safe_name = await _save_upload_safely(image, temp_dir, _IMAGE_UPLOAD_EXTENSIONS)
+    try:
+        extracted_text = ""
+        ocr_available = False
+        try:
+            import pytesseract
+            from PIL import Image
+
+            ocr_available = True
+            with Image.open(temp_path) as img:
+                extracted_text = (pytesseract.image_to_string(img) or "").strip()
+        except Exception as exc:
+            logger.info("Image OCR unavailable or skipped for %s: %s", safe_name, exc)
+
+        return {
+            "extractedText": extracted_text,
+            "ocr_available": ocr_available,
+            "file_name": safe_name,
+            "message": (
+                "Image text extracted successfully"
+                if extracted_text
+                else "Image received (no selectable text extracted)"
+            ),
+        }
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 @app.post("/chat/new", tags=["Chat"], summary="Send Message To Chat")
@@ -1800,6 +2093,9 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
     message = str(request_body.get("message") or "").strip()
     chatbot_id = str(request_body.get("chatbotId") or "").strip()
     user_id = _require_user_identity(raw_request)["id"]
+    supplied_uid = request_body.get("userId") or request_body.get("user_id")
+    if supplied_uid and str(supplied_uid).strip() != user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: user identity mismatch")
     chat_id = str(request_body.get("chatId") or "").strip()
     if not message:
         raise HTTPException(status_code=400, detail="message is required")
@@ -1843,7 +2139,12 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
             att_name = att.get("name") or att.get("file_name") or f"doc_{int(time.time())}.txt"
             att_content = att.get("content") or att.get("text")
             if att_content and isinstance(att_content, str) and len(att_content.strip()) > 10:
-                doc_rag_manager.index_raw_text(raw_text=att_content, file_name=att_name, session_id=chat_id)
+                try:
+                    doc_rag_manager.index_raw_text(raw_text=att_content, file_name=att_name, session_id=chat_id, user_id=user_id)
+                except PermissionError as exc:
+                    raise HTTPException(status_code=403, detail=str(exc))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc))
 
     # 2. Check if message contains client-extracted document text [PDF: ...], [Document: ...], [File: ...]
     doc_match = re.search(r"\[(?:PDF|Document|File|Image):\s*([^\]]+)\]\s*\n([\s\S]+)", message)
@@ -1852,7 +2153,12 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         extracted_fname = doc_match.group(1).strip()
         extracted_body = doc_match.group(2).strip()
         if len(extracted_body) > 10:
-            doc_rag_manager.index_raw_text(raw_text=extracted_body, file_name=extracted_fname, session_id=chat_id)
+            try:
+                doc_rag_manager.index_raw_text(raw_text=extracted_body, file_name=extracted_fname, session_id=chat_id, user_id=user_id)
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         effective_message = message[:doc_match.start()].strip()
         if not effective_message:
             effective_message = "give me a summary of this document"
@@ -1868,64 +2174,37 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         chat["lastActivity"] = _utc_now_iso()
         _CHAT_SESSIONS[chat_id] = chat
 
-    # 3. Check if query should be answered via Document-Scoped RAG
-    is_document_query = False
-    if doc_rag_manager.has_session_documents(chat_id):
-        summary_regex = r"\b(?:summary|summarize|overview|gist|recap|what is this document about|give me (?:a |the )?summary)\b"
-        doc_ref_regex = r"\b(?:document|this file|the file|the text|chapter|section|provided|uploaded|attached|mentioned|passage|from the document|important concepts|key concepts)\b"
-        if re.search(summary_regex, clean_query, re.IGNORECASE) or re.search(doc_ref_regex, clean_query, re.IGNORECASE):
-            is_document_query = True
-        else:
-            top_chunks = doc_rag_manager.retrieve_chunks(clean_query, chat_id, top_k=1)
-            if top_chunks and top_chunks[0]["score"] >= 0.42:
-                is_document_query = True
+    session_docs = doc_rag_manager.get_session_documents(chat_id)
+    active_doc_ids = [d.document_id for d in session_docs if d.user_id == user_id]
+    has_session_docs = bool(active_doc_ids)
 
     try:
         trace_id = f"chat_{chat_id}_{uuid.uuid5(uuid.NAMESPACE_URL, clean_query).hex[:12]}"
         adapted = language_adapter.normalize_query(clean_query)
 
-        if is_document_query:
-            doc_res = doc_rag_manager.answer_document_query(
-                query=clean_query,
-                session_id=chat_id,
-                target_language=adapted.target_language,
-            )
-            answer = doc_res["answer"]
-            v_status = doc_res["verification_status"]
-            retrieved_chunks = doc_res.get("retrieved_chunks", [])
-            citations = doc_res.get("citations", [])
-            confidence = doc_res.get("confidence", 0.95)
-            source_type = doc_res.get("source_type", "uploaded_document")
-            router_response = {
-                "answer": answer,
-                "verification_status": v_status,
-                "source_type": source_type,
-                "verified": v_status == "VERIFIED",
-                "retrieved_evidence": bool(retrieved_chunks),
-                "retrieval_performed": True,
-                "confidence": confidence,
-                "retrieved_chunks": retrieved_chunks,
-                "citations": citations,
-                "trace_id": trace_id,
-            }
-        else:
-            router_response = conversation_router.route_query(
-                query=adapted.normalized_query,
-                context={
-                    "caller": user_id,
-                    "user_id": user_id,
-                    "session_id": chat_id,
-                    "source_language": adapted.source_language,
-                    "target_language": adapted.target_language,
-                    "allow_web": False,
-                },
-            )
-            router_response = language_adapter.localize_response(
-                router_response,
-                source_language=adapted.source_language,
-                target_language=adapted.target_language,
-            )
-            answer = str(router_response.get("answer") or "I could not generate a response.")
+        # Route ALL conversational and document requests through ConversationRouter -> CentralOrchestrator
+        history_messages = _merge_conversation_history(chat, request_body, exclude_last=True)
+        router_response = conversation_router.route_query(
+            query=adapted.normalized_query,
+            context={
+                "caller": user_id,
+                "user_id": user_id,
+                "session_id": chat_id,
+                "source_language": adapted.source_language,
+                "target_language": adapted.target_language,
+                "allow_web": False,
+                "conversation_history": history_messages,
+                "has_session_documents": has_session_docs,
+                "active_document_ids": active_doc_ids,
+                "document_only": bool(request_body.get("documentOnly")),
+            },
+        )
+        router_response = language_adapter.localize_response(
+            router_response,
+            source_language=adapted.source_language,
+            target_language=adapted.target_language,
+        )
+        answer = str(router_response.get("answer") or "I could not generate a response.")
     except Exception as exc:
         logger.exception("chat_new ask pipeline failed: %s", exc)
         router_response = {}
@@ -1935,13 +2214,15 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         "retrieved_chunks": router_response.get("retrieved_chunks") or [],
         "trace_id": router_response.get("trace_id") or trace_id,
         "verification_status": router_response.get("verification_status"),
-        "source_type": router_response.get("source_type") or ("uploaded_document" if is_document_query else "unknown"),
+        "claim_status": router_response.get("claim_status"),
+        "source_type": router_response.get("source_type") or ("uploaded_document" if has_session_docs else "unknown"),
         "verified": router_response.get("verified"),
         "retrieved_evidence": router_response.get("retrieved_evidence"),
         "retrieval_performed": router_response.get("retrieval_performed"),
-        "confidence": router_response.get("confidence") or 0.95,
+        "confidence": router_response.get("confidence") if router_response.get("confidence") is not None else 0.95,
         "confidence_breakdown": router_response.get("confidence_breakdown") or {"overall": router_response.get("confidence") or 0.95},
         "citations": router_response.get("citations", []),
+        "structured_citations": router_response.get("structured_citations", []),
         "consensus_analysis": router_response.get("consensus_analysis"),
         "retrieval_truth_payload": router_response.get("retrieval_truth_payload"),
         "interpretation_payload": router_response.get("interpretation_payload"),
@@ -1964,14 +2245,97 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         _CHAT_SESSIONS[chat_id] = chat
         serialized_chat = _serialize_chat_session(chat, include_messages=False)
 
+    include_diagnostics = _is_debug_diagnostics_requested(raw_request, request_body)
+    user_facing_metadata = _filter_user_facing_metadata(ai_metadata, include_diagnostics=include_diagnostics)
+
     return {
         "chat": serialized_chat,
         "aiResponse": {
             "content": answer,
-            "metadata": ai_metadata,
+            "metadata": user_facing_metadata,
             "vaani_audio": None,
         },
     }
+
+
+@app.post("/chat/stream", tags=["Chat"], summary="Stream Evidence-Grounded Chat Response (SSE)")
+def chat_stream(request_body: Dict[str, Any], raw_request: Request) -> StreamingResponse:
+    """SSE streaming endpoint delivering token chunks followed by verified citations & metadata."""
+    message = str(request_body.get("message") or "").strip()
+    user_id = _require_user_identity(raw_request)["id"]
+    supplied_uid = request_body.get("userId") or request_body.get("user_id")
+    if supplied_uid and str(supplied_uid).strip() != user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: user identity mismatch")
+    chat_id = str(request_body.get("chatId") or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="message is required")
+
+    with _CHAT_LOCK:
+        chat = _CHAT_SESSIONS.get(chat_id) if chat_id else None
+        if chat and chat.get("userId") != user_id:
+            raise HTTPException(status_code=403, detail="Forbidden: session belongs to another user")
+    if not chat:
+        created = chat_create({"title": message[:48], "userId": user_id}, raw_request)
+        chat_id = created["chat"]["id"]
+        with _CHAT_LOCK:
+            chat = _CHAT_SESSIONS[chat_id]
+
+    def _event_generator():
+        try:
+            from backend.retrieval.document_rag_manager import get_document_rag_manager
+            mgr = get_document_rag_manager()
+            docs = mgr.get_session_documents(chat_id)
+            active_doc_ids = [d.document_id for d in docs if d.user_id == user_id]
+            history_messages = _merge_conversation_history(chat, request_body, exclude_last=False)
+
+            router_response = conversation_router.route_query(
+                query=message,
+                context={
+                    "caller": user_id,
+                    "user_id": user_id,
+                    "session_id": chat_id,
+                    "allow_web": False,
+                    "conversation_history": history_messages,
+                    "has_session_documents": bool(active_doc_ids),
+                    "active_document_ids": active_doc_ids,
+                },
+            )
+            answer = str(router_response.get("answer") or "")
+            if not answer.strip():
+                yield f"data: {json.dumps({'type': 'error', 'error': 'Empty generation output'})}\n\n"
+                return
+
+            # Stream token/word chunks
+            words = answer.split(" ")
+            for i in range(0, len(words), 4):
+                chunk_str = " ".join(words[i : i + 4]) + (" " if i + 4 < len(words) else "")
+                yield f"data: {json.dumps({'type': 'token', 'content': chunk_str})}\n\n"
+
+            final_meta = {
+                "verification_status": router_response.get("verification_status"),
+                "claim_status": router_response.get("claim_status"),
+                "citations": router_response.get("citations", []),
+                "structured_citations": router_response.get("structured_citations", []),
+                "retrieved_chunks": router_response.get("retrieved_chunks", []),
+                "confidence": router_response.get("confidence", 0.0),
+                "verified": router_response.get("verified", False),
+            }
+            # Persist complete conversation turn only after successful verification
+            with _CHAT_LOCK:
+                c_obj = _CHAT_SESSIONS.get(chat_id)
+                if c_obj is not None:
+                    c_obj["messages"].append({"sender": "user", "content": message, "timestamp": _utc_now_iso()})
+                    c_obj["messages"].append({"sender": "bot", "content": answer, "timestamp": _utc_now_iso(), "metadata": final_meta})
+                    c_obj["lastActivity"] = _utc_now_iso()
+
+            include_diagnostics = _is_debug_diagnostics_requested(raw_request, request_body)
+            stream_meta = _filter_user_facing_metadata(final_meta, include_diagnostics=include_diagnostics)
+            yield f"data: {json.dumps({'type': 'done', 'chatId': chat_id, 'answer': answer, 'metadata': stream_meta})}\n\n"
+        except Exception as exc:
+            logger.exception("chat_stream failed: %s", exc)
+            yield f"data: {json.dumps({'type': 'error', 'error': 'Streaming generation failed'})}\n\n"
+
+    return StreamingResponse(_event_generator(), media_type="text/event-stream")
 
 def _send_password_reset_email(email: str, token: str) -> None:
     """Send a password reset link using configured SMTP credentials."""
@@ -2040,61 +2404,20 @@ def user_auth_status(request: Request) -> Dict[str, Any]:
 def google_oauth_callback(request_body: Dict[str, Any]) -> Dict[str, Any]:
     """Handle Google OAuth token callback."""
     token = request_body.get("token")
-    
-    if not token:
+
+    if not token or not isinstance(token, str) or not token.strip():
         raise HTTPException(status_code=400, detail="Token is required")
-    
+
     try:
-        result = auth_service.verify_google_token(token)
+        result = auth_service.verify_google_token(token.strip())
         return {
             "token": result["token"],
             "user": result["user"],
             "navigateUrl": "/chatpage"
         }
     except Exception as e:
-        logger.error(f"Google auth failed: {e}")
-        if not _DEMO_AUTH_ENABLED:
-            raise HTTPException(status_code=401, detail="Google authentication failed")
-    
-    # Demo mode fallback: decode token locally
-    import base64
-    try:
-        # Decode JWT payload (middle part)
-        parts = token.split('.')
-        if len(parts) >= 2:
-            payload = parts[1]
-            # Add padding if needed
-            padding = 4 - len(payload) % 4
-            if padding != 4:
-                payload += '=' * padding
-            decoded = base64.urlsafe_b64decode(payload)
-            user_data = json.loads(decoded)
-            
-            user_id = user_data.get('sub', str(uuid.uuid4()))
-            email = user_data.get('email', f'user-{user_id}@gmail.com')
-            name = user_data.get('name', 'Google User')
-        else:
-            # Fallback if token format is unexpected
-            user_id = str(uuid.uuid4())
-            email = f'user-{user_id}@demo.local'
-            name = 'Demo User'
-    except Exception as e:
-        logger.warning(f"Failed to decode Google token: {e}, using demo user")
-        user_id = str(uuid.uuid4())
-        email = f'user-{user_id}@demo.local'
-        name = 'Demo User'
-    
-    demo_user = _issue_demo_user(user_id, email, name)
-    
-    return {
-        "token": demo_user["token"],
-        "user": {
-            "id": demo_user["id"],
-            "email": demo_user["email"],
-            "name": demo_user["name"]
-        },
-        "navigateUrl": "/chatpage"
-    }
+        logger.warning("Google authentication failed: %s", type(e).__name__)
+        raise HTTPException(status_code=401, detail="Google authentication failed")
 
 
 @app.post(
@@ -2227,12 +2550,6 @@ def user_reset_password(request_body: Dict[str, Any]) -> Dict[str, Any]:
             detail="Reset token and new password are required"
         )
 
-    if len(password) < 6:
-        raise HTTPException(
-            status_code=400,
-            detail="Password must be at least 6 characters"
-        )
-
     try:
         success = auth_service.reset_password(token, password)
 
@@ -2247,6 +2564,8 @@ def user_reset_password(request_body: Dict[str, Any]) -> Dict[str, Any]:
             "message": "Password reset successfully. Please log in again."
         }
 
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except HTTPException:
         raise
     except Exception:
@@ -3022,10 +3341,10 @@ def _execute_kosha_pipeline(
     description="Deterministic KOSHA retrieval falling back to original FAISS architecture."
 )
 def new_rag_endpoint(request: NewRagRequest, token: HTTPAuthorizationCredentials = Depends(security)) -> Dict[str, Any]:
+    allowed_key = os.getenv("EXTERNAL_API_SECRET_KEY", "").strip()
+    if not allowed_key or not hmac.compare_digest(token.credentials, allowed_key):
+        raise HTTPException(status_code=401, detail="Unauthorized Access. Invalid API Key.")
     try:
-        allowed_key = os.getenv("EXTERNAL_API_SECRET_KEY", "").strip()
-        if not allowed_key or token.credentials != allowed_key:
-            raise HTTPException(status_code=401, detail="Unauthorized Access. Invalid API Key.")
 
         conversation_context = {
             "session_id": request.session_id,
@@ -3185,10 +3504,10 @@ def log_to_bucket(event_id, query, signals_used, final_answer, confidence, syste
     summary="Phase 6 Core Unified Signal Pipeline"
 )
 def new_query_endpoint(request: CoreRequest, token: HTTPAuthorizationCredentials = Depends(security)) -> Dict[str, Any]:
+    allowed_key = os.getenv("EXTERNAL_API_SECRET_KEY", "").strip()
+    if not allowed_key or not hmac.compare_digest(token.credentials, allowed_key):
+        raise HTTPException(status_code=401, detail="Unauthorized Access.")
     try:
-        allowed_key = os.getenv("EXTERNAL_API_SECRET_KEY", "").strip()
-        if not allowed_key or token.credentials != allowed_key:
-            raise HTTPException(status_code=401, detail="Unauthorized Access.")
 
         final_payload = _execute_kosha_pipeline(
             query=request.query,
@@ -3242,6 +3561,9 @@ def user_logout(request: Request) -> Dict[str, Any]:
     description="Inspect query canonicalization, scope, dense scores, lexical scores, and candidate rankings."
 )
 def rag_debug_endpoint(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, Any]:
+    if _IS_PRODUCTION and os.getenv("UNIGURU_ENABLE_DEBUG_ENDPOINTS", "false").strip().lower() not in {"1", "true", "yes"}:
+        raise HTTPException(status_code=404, detail="Not found")
+    _enforce_service_auth(raw_request)
     query = str(request_body.get("query") or "").strip()
     if not query:
         raise HTTPException(status_code=400, detail="query is required")
@@ -3271,7 +3593,7 @@ def rag_debug_endpoint(request_body: Dict[str, Any], raw_request: Request) -> Di
 )
 def record_feedback_endpoint(feedback_body: Dict[str, Any], raw_request: Request) -> Dict[str, Any]:
     from memory.user_memory_store import get_user_memory_store
-    user_id = str(feedback_body.get("userId") or raw_request.headers.get("X-User-Id") or "demo-user").strip()
+    user_id = _require_user_identity(raw_request)["id"]
     session_id = str(feedback_body.get("sessionId") or "default_session").strip()
     query = str(feedback_body.get("query") or "").strip()
     answer = str(feedback_body.get("answer") or "").strip()

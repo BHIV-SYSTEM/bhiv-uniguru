@@ -19,6 +19,22 @@ from typing import Any, Dict, Optional
 
 from service.live_service import LiveUniGuruService
 from service.query_classifier import QueryType, classify_query
+try:
+    from router.followup_handler import (
+        FollowupIntent,
+        apply_followup_fallback,
+        build_followup_synthesis_instruction,
+        detect_followup_instruction,
+        extract_previous_qa,
+    )
+except ImportError:
+    from backend.router.followup_handler import (
+        FollowupIntent,
+        apply_followup_fallback,
+        build_followup_synthesis_instruction,
+        detect_followup_instruction,
+        extract_previous_qa,
+    )
 
 
 class QueryRoutingType(str, Enum):
@@ -139,6 +155,49 @@ class _LatencyCircuitBreaker:
             return
         with self._lock:
             self._open_until = max(self._open_until, time.monotonic() + self.open_seconds)
+
+
+def build_central_system_prompt(target_lang: str = "en", task_hint: Optional[str] = None) -> str:
+    """
+    Construct a clean, balanced central system prompt for UniGuru.
+    Follows general-purpose educational, document-study, and research assistant guidelines:
+      1. Act as a knowledgeable educational, document-study, and research assistant.
+      2. Understand user's actual intent before answering.
+      3. Answer in the context of the question and conversation.
+      4. Explain concepts at an appropriate level of detail with structured steps where helpful.
+      5. Generate code ONLY when requested or genuinely required.
+      6. For mathematics: use correct mathematical notation ($...$ inline, $$...$$ display) and coherent derivations.
+      7. For science: explain principles, distinguishing established facts from uncertainty.
+      8. For humanities: provide contextual, balanced explanations.
+      9. For document-based questions: distinguish document evidence from additional general knowledge without inventing citations or page numbers.
+      10. Clearly acknowledge uncertainty when information is insufficient.
+    """
+    lang_normalized = str(target_lang or "en").lower()
+    if lang_normalized == "mr":
+        lang_instruction = "Respond clearly, accurately, and naturally in Marathi (मराठी)."
+    elif lang_normalized == "hi":
+        lang_instruction = "Respond clearly, accurately, and naturally in Hindi (हिन्दी)."
+    else:
+        lang_instruction = "Respond clearly, accurately, and comprehensively in English."
+
+    prompt_lines = [
+        f"You are UniGuru, an intelligent educational, document-study, and research assistant. {lang_instruction}",
+        "",
+        "Core Operating Principles:",
+        "1. Understand the user's actual intent and address the question directly in the context of the conversation.",
+        "2. Explain concepts with appropriate depth, structure, and clarity. Use step-by-step reasoning where it aids understanding.",
+        "3. Provide code ONLY when the user explicitly requests it or when programming is the genuine subject of the question.",
+        "4. For mathematical questions: use standard LaTeX notation ($...$ for inline, $$...$$ for display equations) with mathematically sound derivations and verified results.",
+        "5. For scientific questions: explain physical/chemical/biological principles clearly, distinguishing established theories from approximations.",
+        "6. For humanities, history, and social sciences: provide balanced, nuanced, and historically contextualized analysis.",
+        "7. For document-grounded questions: ground answers strictly in provided document evidence. Never fabricate citations, page numbers, or quotations.",
+        "8. If available evidence is insufficient to answer definitively, clearly acknowledge the gap rather than speculating.",
+        "9. Presentation & Formatting: adapt structure to the question (concise for simple questions; clear Markdown headings, lists, and tables for complex explanations/comparisons). Use fenced code blocks with language identifiers (e.g. ```python) for code, and LaTeX ($...$ inline, $$...$$ display) for mathematical or chemical equations.",
+    ]
+    if task_hint:
+        prompt_lines.append(f"Task Focus: {task_hint}")
+
+    return "\n".join(prompt_lines)
 
 
 class ConversationRouter:
@@ -356,41 +415,66 @@ class ConversationRouter:
             return response
 
         original_query = query
-        followup_query = self._followup_query(query, session_state)
-        if followup_query == "":
-            response = self._build_router_contract_response(
-                decision="answer",
-                answer="What would you like me to explain?",
-                reason="A follow-up was received without a prior topic in this session.",
-                query_type=QueryRoutingType.GENERAL_LLM_QUERY,
-                route=RouteTarget.ROUTE_LLM,
-                verification_status="UNVERIFIED",
-                session_id=context_map.get("session_id"),
-                governance_allowed=True,
-                governance_reason="Clarification requested before retrieval.",
-            )
-            response.pop("_resolved_route", None)
-            response["routing"] = {
-                "query_type": QueryRoutingType.GENERAL_LLM_QUERY.value,
-                "route": RouteTarget.ROUTE_LLM.value,
-                "router_latency_ms": round((time.perf_counter() - started) * 1000, 3),
-            }
-            response.update(source_type="conversation", verified=False, retrieved_evidence=False)
-            self._log_route(
-                query=query,
-                intent="followup_needs_clarification",
-                route=RouteTarget.ROUTE_LLM.value,
-                retrieval="skipped",
-                chunks=0,
-                verification="skipped",
-                source_type="conversation",
-                answer=response["answer"],
-            )
-            return response
-        if followup_query:
-            query = followup_query
+        followup_intent = detect_followup_instruction(query)
+        prev_query, prev_answer = extract_previous_qa(
+            context_map.get("conversation_history"),
+            session_state,
+        )
 
-        query_type = self.classify(query=query, context=context_map)
+        if followup_intent.is_followup:
+            if not prev_query and not prev_answer:
+                response = self._build_router_contract_response(
+                    decision="answer",
+                    answer="What would you like me to explain?",
+                    reason="A follow-up was received without a prior topic in this session.",
+                    query_type=QueryRoutingType.GENERAL_LLM_QUERY,
+                    route=RouteTarget.ROUTE_LLM,
+                    verification_status="UNVERIFIED",
+                    session_id=context_map.get("session_id"),
+                    governance_allowed=True,
+                    governance_reason="Clarification requested before retrieval.",
+                )
+                response.pop("_resolved_route", None)
+                response["routing"] = {
+                    "query_type": QueryRoutingType.GENERAL_LLM_QUERY.value,
+                    "route": RouteTarget.ROUTE_LLM.value,
+                    "router_latency_ms": round((time.perf_counter() - started) * 1000, 3),
+                }
+                response.update(source_type="conversation", verified=False, retrieved_evidence=False)
+                self._log_route(
+                    query=query,
+                    intent="followup_needs_clarification",
+                    route=RouteTarget.ROUTE_LLM.value,
+                    retrieval="skipped",
+                    chunks=0,
+                    verification="skipped",
+                    source_type="conversation",
+                    answer=response["answer"],
+                )
+                return response
+
+            context_map["is_followup"] = True
+            context_map["followup_intent"] = followup_intent
+            context_map["previous_query"] = prev_query
+            context_map["previous_answer"] = prev_answer
+            context_map["task_hint"] = build_followup_synthesis_instruction(followup_intent, prev_query)
+            if not context_map.get("conversation_history"):
+                synthetic_history = []
+                if prev_query:
+                    synthetic_history.append({"sender": "user", "content": prev_query})
+                if prev_answer:
+                    synthetic_history.append({"sender": "bot", "content": prev_answer})
+                context_map["conversation_history"] = synthetic_history
+
+        if followup_intent.is_followup and (
+            context_map.get("active_document_ids") or context_map.get("has_session_documents")
+        ):
+            query_type = QueryRoutingType.KNOWLEDGE_QUERY
+        elif followup_intent.is_followup and prev_query:
+            prev_type = self.classify(query=prev_query, context=context_map)
+            query_type = prev_type if prev_type in {QueryRoutingType.KNOWLEDGE_QUERY, QueryRoutingType.GENERAL_LLM_QUERY} else QueryRoutingType.GENERAL_LLM_QUERY
+        else:
+            query_type = self.classify(query=query, context=context_map)
         target = self.select_route(query_type=query_type)
         session_id = context_map.get("session_id")
 
@@ -416,8 +500,11 @@ class ConversationRouter:
             "route": resolved_route,
             "router_latency_ms": round(routing_latency, 3),
         }
-        if query_type == QueryRoutingType.KNOWLEDGE_QUERY:
-            session_state["last_query"] = session_state.get("last_query") if followup_query else original_query
+        if query_type in {QueryRoutingType.KNOWLEDGE_QUERY, QueryRoutingType.GENERAL_LLM_QUERY}:
+            session_state["last_query"] = (
+                prev_query if (followup_intent.is_followup and prev_query) else original_query
+            )
+            session_state["last_answer"] = str(response.get("answer") or "")
             self._save_session_memory(context_map, session_state)
         retrieval_trace = response.get("retrieval_trace")
         evidence_sources = retrieval_trace.get("evidence_sources", []) if isinstance(retrieval_trace, dict) else []
@@ -440,6 +527,9 @@ class ConversationRouter:
 
         if any(re.search(pattern, text) for pattern in _SYSTEM_PATTERNS):
             return QueryRoutingType.SYSTEM_QUERY
+        # If session has active uploaded documents, route to CentralOrchestrator via ROUTE_UNIGURU
+        if context and (context.get("active_document_ids") or context.get("has_session_documents")):
+            return QueryRoutingType.KNOWLEDGE_QUERY
         if any(re.search(pattern, text) for pattern in _WORKFLOW_PATTERNS):
             return QueryRoutingType.WORKFLOW_QUERY
         if any(re.search(pattern, text) for pattern in _TOOL_PATTERNS):
@@ -486,6 +576,64 @@ class ConversationRouter:
         user_id = str(context.get("caller") or context.get("user_id") or "demo-user")
 
         try:
+            # Delegate to Central Intelligence Layer
+            from backend.intelligence.central_orchestrator import CentralOrchestrator
+            from backend.intelligence.orchestration_contract import ConversationContext
+
+            active_docs = list(context.get("active_document_ids") or [])
+            if context.get("active_document_id") and context.get("active_document_id") not in active_docs:
+                active_docs.append(str(context.get("active_document_id")))
+
+            conv_ctx = ConversationContext(
+                session_id=str(session_id or ""),
+                user_id=user_id,
+                turns=context.get("conversation_history") or [],
+                active_document_ids=active_docs,
+                target_language=str(context.get("target_language") or "en"),
+                metadata=context,
+            )
+            central_orch = CentralOrchestrator.get_instance()
+            orch_resp = central_orch.orchestrate(query=query, context=conv_ctx)
+
+            # Return unified response through the standard router contract
+            if orch_resp and orch_resp.answer:
+                router_payload = self._build_router_contract_response(
+                    decision=orch_resp.decision or "answer",
+                    answer=orch_resp.answer,
+                    reason=f"Resolved by Central Orchestrator ({orch_resp.routing.get('intent', 'GENERAL')}).",
+                    query_type=query_type,
+                    route=RouteTarget.ROUTE_UNIGURU,
+                    verification_status=orch_resp.verification_status.value,
+                    session_id=session_id,
+                    governance_allowed=True,
+                    governance_reason=orch_resp.debug_trace.get("verification_explanation", "Verified by IntelligenceVerifier."),
+                )
+                router_payload.update({
+                    "citations": orch_resp.citations,
+                    "structured_citations": [c.to_dict() for c in orch_resp.structured_citations],
+                    "claim_status": orch_resp.claim_status.value,
+                    "confidence": orch_resp.confidence,
+                    "verified": orch_resp.verification_status.value == "VERIFIED",
+                    "retrieved_evidence": bool(orch_resp.evidence),
+                    "retrieval_performed": bool(orch_resp.evidence) or ("retrieval_tool" in orch_resp.tools_used),
+                    "retrieved_chunks": [
+                        {
+                            "index": e.chunk_index or idx,
+                            "file": e.source,
+                            "score": e.score,
+                            "content": e.content,
+                            "page": e.page,
+                            "section": e.section,
+                            "chunk_id": e.chunk_id,
+                            "document_id": e.document_id,
+                        }
+                        for idx, e in enumerate(orch_resp.evidence)
+                    ],
+                    "source_type": "uploaded_document" if orch_resp.evidence else "central_intelligence",
+                })
+                return router_payload
+
+            # Fallback to UniversalOrchestrator legacy path if needed
             from service.universal_orchestrator import get_universal_orchestrator
             orchestrator = get_universal_orchestrator()
             orch_res = orchestrator.process_query(
@@ -608,27 +756,44 @@ class ConversationRouter:
         context = context or {}
         target_lang = str(context.get("target_language") or context.get("source_language") or "en").lower()
 
-        if target_lang == "mr":
-            system_prompt = (
-                "You are UniGuru, a helpful educational AI assistant. Answer the user's question directly and comprehensively in Marathi (मराठी). "
-                "Provide accurate explanations, formulas, or code as requested. Do not invent false citations."
-            )
-        else:
-            system_prompt = (
-                "You are UniGuru, a helpful educational AI assistant. Answer the user's question directly and comprehensively in English. "
-                "Provide clear, working code and detailed explanations where requested. Do not invent false citations."
-            )
+        task_hint = context.get("task_hint")
+        system_prompt = build_central_system_prompt(target_lang=target_lang, task_hint=task_hint)
+
+        # Build conversation turn history into messages payload
+        messages = [{"role": "system", "content": system_prompt}]
+        raw_history = context.get("conversation_history") or []
+        if isinstance(raw_history, list):
+            # Include up to the last 8 turns for conversational continuity
+            recent_turns = raw_history[-8:]
+            for turn in recent_turns:
+                if isinstance(turn, dict):
+                    role = "user" if turn.get("sender") == "user" or turn.get("role") == "user" else "assistant"
+                    content = str(turn.get("content") or "").strip()
+                    if content and content != query:
+                        messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": query})
+
+        max_tokens = int(os.getenv("UNIGURU_MAX_NEW_TOKENS", "2048"))
+
+        followup_intent = context.get("followup_intent")
+        prev_query = context.get("previous_query")
+        prev_answer = context.get("previous_answer")
+
+        def _fallback_answer() -> str:
+            if isinstance(followup_intent, FollowupIntent) and followup_intent.is_followup:
+                return apply_followup_fallback(followup_intent, prev_query, prev_answer)
+            return self._build_local_demo_answer(query)
 
         if self._llm_url.startswith("internal://"):
             return {
-                "answer": self._build_local_demo_answer(query),
+                "answer": _fallback_answer(),
                 "reason": "ROUTE_LLM served by internal demo mode.",
                 "governance_reason": "Delegated to internal safety LLM fallback.",
             }
 
         if not self._llm_url:
             return {
-                "answer": self._build_local_demo_answer(query),
+                "answer": _fallback_answer(),
                 "reason": "ROUTE_LLM selected but UNIGURU_LLM_URL is not configured.",
                 "governance_reason": "LLM route unavailable because no endpoint is configured.",
             }
@@ -640,25 +805,20 @@ class ConversationRouter:
             # Groq/OpenAI-compatible payload.
             sanitized_payload = {
                 "model": self._llm_model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": query},
-                ],
+                "messages": messages,
+                "max_tokens": max_tokens,
                 "stream": False,
             }
         else:
             payload = {
                 "model": self._llm_model or None,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": query},
-                ],
+                "messages": messages,
                 "prompt": query,
                 "query": query,
                 "input": query,
                 "session_id": session_id,
                 "language": target_lang,
-                "max_new_tokens": 512,
+                "max_new_tokens": max_tokens,
                 "stream": False,
             }
             sanitized_payload = {key: value for key, value in payload.items() if value is not None}
@@ -677,8 +837,9 @@ class ConversationRouter:
             response.raise_for_status()
             data = response.json()
         except Exception as exc:
+            demo_ans = _fallback_answer()
             return {
-                "answer": self._build_local_demo_answer(query),
+                "answer": demo_ans,
                 "reason": "ROUTE_LLM request to configured endpoint failed.",
                 "governance_reason": f"LLM route returned an integration failure: {exc}",
             }
@@ -699,7 +860,7 @@ class ConversationRouter:
             ).strip()
 
         if not answer:
-            answer = self._build_local_demo_answer(query)
+            answer = _fallback_answer()
 
         return {
             "answer": answer,
@@ -734,6 +895,19 @@ class ConversationRouter:
             a = str(int(first)) if first.is_integer() else str(first)
             b = str(int(second)) if second.is_integer() else str(second)
             return f"{a} {operator} {b} = **{rendered}**"
+
+        if "pythagor" in lower:
+            return (
+                "The **Pythagorean Theorem** is a fundamental principle in geometry stating that in any right-angled triangle, "
+                "the square of the hypotenuse is equal to the sum of the squares of the other two sides:\n\n"
+                "$$a^2 + b^2 = c^2$$\n\n"
+                "**Components:**\n"
+                "- $a$ and $b$: lengths of the two perpendicular sides (legs)\n"
+                "- $c$: length of the hypotenuse (the longest side, opposite the 90° angle)\n\n"
+                "**Example:**\n"
+                "If $a = 3$ and $b = 4$:\n"
+                "$$c^2 = 3^2 + 4^2 = 9 + 16 = 25 \\implies c = 5$$"
+            )
 
         # ── Programming languages & frameworks ───────────────────────────────
         if "reverse a string" in lower or "reverse string" in lower:
@@ -884,19 +1058,11 @@ class ConversationRouter:
         if any(token in lower for token in ("news", "current", "latest", "happening in the world")):
             return "I don't have access to live internet data, so I can't fetch current news or real-time updates."
 
-        # ── Smart generic fallback for "what is X" ────────────────────────────
-        what_is = re.match(r"^(?:what is|what are|explain|describe|tell me about)\s+(?:a\s+|an\s+|the\s+)?(.+)", lower)
-        if what_is:
-            topic = what_is.group(1).strip().rstrip("?")
-            return (
-                f"**{topic.title()}** is a topic I can provide general information about. "
-                f"Could you ask a more specific question about {topic}? "
-                f"I can help with definitions, examples, use cases, and comparisons."
-            )
-
+        # ── Honest status when local LLM endpoint is offline ──────────────────
         return (
-            "I can help with programming, math, science, and general knowledge questions. "
-            "Could you rephrase or be more specific so I can give you a better answer?"
+            "The AI inference service is currently initializing or unreachable. "
+            "Please ensure the local model server is running on port 8001 (run_llm_service.bat) to generate comprehensive answers. "
+            "In the meantime, verified knowledge base queries and document search remain available."
         )
 
     def _build_router_contract_response(

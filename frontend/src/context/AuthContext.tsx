@@ -18,8 +18,6 @@ import {
 import { NavigateFunction } from "react-router-dom";
 
 
-import mongoose from "mongoose";
-
 // Define the structure of a message
 export interface IMessage {
     metadata: { retrieved_chunks: never[]; };
@@ -30,11 +28,11 @@ export interface IMessage {
 
 // Define the structure of the Chat schema
 export interface IChat {
-    _id: mongoose.Types.ObjectId; // MongoDB ObjectId
-    user: mongoose.Types.ObjectId; // Refers to a User
-    chatbot: mongoose.Types.ObjectId; // Refers to a Chatbot
-    title:string;
-    messages: IMessage[]; // Array of messages
+    _id: string;
+    user: string;
+    chatbot: string;
+    title: string;
+    messages: IMessage[];
     createdAt: Date;
     updatedAt: Date;
 }

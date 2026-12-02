@@ -1,0 +1,23 @@
+{
+  "stage": "stage1_multidomain_foundational",
+  "timestamp": "2026-11-24T07:13:53Z",
+  "total_train_samples": 131195,
+  "total_val_samples": 11253,
+  "domains": {
+    "ncert_stem_humanities": 70000,
+    "cs_programming_curated": 9997,
+    "code_alpaca": 15000,
+    "python_instructions": 10000,
+    "ancient_medieval_history": 6094,
+    "constitution_of_india": 933,
+    "indian_history_hindi": 3468,
+    "culture_and_science": 703,
+    "marathi_anchor_replay": 15000
+  },
+  "format": "ChatML (messages: system, user, assistant)",
+  "train_file": "C:\\Users\\PC\\shivam-v\\bhiv-uniguru\\data\\training\\multidomain_v002\\stage1\\train_chatml.jsonl",
+  "val_file": "C:\\Users\\PC\\shivam-v\\bhiv-uniguru\\data\\training\\multidomain_v002\\stage1\\val_chatml.jsonl",
+  "generation_time_seconds": 6.19,
+  "sha256_train": "c5b43a0d2f8ca7d5ccb46f30797d5051a383fcd5f58828cb19fb2aacedd1ffd3",
+  "sha256_val": "6791239293366f2acb2940dd24ec2ac8523928581f9a3b8d63f51f3c0c0543a2"
+}

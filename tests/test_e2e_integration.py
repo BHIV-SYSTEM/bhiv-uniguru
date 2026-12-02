@@ -31,6 +31,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from backend.service import api as api_module
 from backend.service.api import app, AskRequest
 from fastapi.testclient import TestClient
 
@@ -40,9 +41,13 @@ from fastapi.testclient import TestClient
 # ============================================================================
 
 @pytest.fixture
-def client():
-    """FastAPI test client"""
-    return TestClient(app)
+def client(monkeypatch):
+    """FastAPI test client with explicit test service token (no auth bypass)."""
+    test_token = "e2e-test-service-token-secure"
+    monkeypatch.setattr(api_module, "_API_TOKENS", {test_token})
+    tc = TestClient(app)
+    tc.headers.update({"Authorization": f"Bearer {test_token}"})
+    return tc
 
 
 @pytest.fixture

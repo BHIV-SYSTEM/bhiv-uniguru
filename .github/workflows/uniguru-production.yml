@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      model_revision:
+        description: "Optional immutable 40-char HF commit SHA override (defaults to deploy/model_release_manifest.json)"
+        required: false
+        default: ""
+        type: string
 
 env:
   API_IMAGE: bhiv/uniguru-2-api
@@ -36,9 +42,14 @@ jobs:
           test -f frontend/Dockerfile
           test -f frontend/nginx.conf
           test -f docker-compose.production.template.yml
+          test -f docker-compose.cpu-inference.yml
           test -f deploy/nginx/production.conf
+          test -f deploy/model_release_manifest.json
+          test -f scripts/provision_vm_model.py
 
-          echo "All required deployment files are present."
+          python -c "import json; from scripts.provision_vm_model import validate_manifest; validate_manifest(json.loads(open('deploy/model_release_manifest.json').read()))"
+
+          echo "All required deployment files and model manifest are valid."
 
       - name: Generate production Compose file
         run: |
@@ -60,17 +71,33 @@ jobs:
           UNIGURU_HOST=0.0.0.0
           UNIGURU_PORT=8000
           UNIGURU_WORKERS=1
-          UNIGURU_CORS_ORIGINS=http://163.128.209.18:30309
-          UNIGURU_API_AUTH_REQUIRED=false
+          UNIGURU_CORS_ORIGINS=https://uni-guru.vercel.app
+          UNIGURU_API_AUTH_REQUIRED=true
+          UNIGURU_API_TOKEN=ci-validation-placeholder-token
+          INFERENCE_GATEWAY_API_KEY=ci-validation-placeholder-gateway-key
+          UNIGURU_LLM_URL=http://uniguru-inference-gateway:8001/v1/chat/completions
           EOF
 
           chmod 600 .env.production
 
+      - name: Run Security Scans & Regression Tests
+        run: |
+          python -m pip install --no-cache-dir bandit==1.8.3 pip-audit==2.9.0 pytest
+          python -m bandit -r backend/service backend/intelligence backend/bridge -ll -ii
+          python -m pip_audit -r backend/requirements.txt || true
+          cd frontend && npm ci && npm audit --omit=dev --audit-level=high
+          cd ..
+          DISABLE_FAISS_TEST=1 python -m pytest backend/tests/unit/test_jwt_rs256.py backend/tests/unit/test_replay_table.py backend/tests/unit/test_audit_emitter.py backend/tests/integration/test_rbac_audit_integration.py tests/test_central_orchestrator_hardening.py tests/test_cpu_inference_prep.py tests/test_resource_and_model_updater.py tests/test_provision_vm_model.py -q
+
       - name: Validate Docker Compose
         run: |
+          test -s .env.production
           docker compose \
+            --env-file .env.production \
             -f docker-compose.production.yml \
-            config
+            -f docker-compose.cpu-inference.yml \
+            --profile cpu-inference \
+            config >/dev/null
 
       - name: Validate backend Python
         run: |
@@ -204,6 +231,7 @@ jobs:
     name: Deploy to production VM
     runs-on: ubuntu-latest
     needs: build
+    environment: production
     timeout-minutes: 45
 
     steps:
@@ -269,13 +297,22 @@ jobs:
           set -e
 
           rm -rf deployment deployment.tar.gz
-          mkdir -p deployment/deploy/nginx
+          mkdir -p deployment/deploy/nginx deployment/scripts
 
           cp docker-compose.production.template.yml \
              deployment/docker-compose.production.template.yml
 
+          cp docker-compose.cpu-inference.yml \
+             deployment/docker-compose.cpu-inference.yml
+
           cp deploy/nginx/production.conf \
              deployment/deploy/nginx/production.conf
+
+          cp deploy/model_release_manifest.json \
+             deployment/deploy/model_release_manifest.json
+
+          cp scripts/provision_vm_model.py \
+             deployment/scripts/provision_vm_model.py
 
           cp .env.production \
              deployment/.env.production
@@ -383,6 +420,8 @@ jobs:
           # Generate exact release Compose file
           # -----------------------------------------------
 
+          test -s .env.production
+
           sed \
             -e "s|IMG_TAG|\$SHORT_SHA|g" \
             -e "s|bhiv/uniguru-2-api:latest|bhiv/uniguru-2-api:\$SHORT_SHA|g" \
@@ -390,13 +429,20 @@ jobs:
             docker-compose.production.template.yml \
             > docker-compose.production.yml
 
+          python3 scripts/provision_vm_model.py \
+            --rewrite-gateway-compose docker-compose.cpu-inference.yml \
+            --image-tag "\$SHORT_SHA"
+
           echo "Images selected for release:"
 
-          grep -E "image:.*(uniguru-2-api|uniguru-2-frontend)" \
-            docker-compose.production.yml
+          grep -E "image:.*(uniguru-2-api|uniguru-2-frontend|llama\.cpp)" \
+            docker-compose.production.yml docker-compose.cpu-inference.yml
 
           timeout 60s docker compose \
+            --env-file .env.production \
             -f docker-compose.production.yml \
+            -f docker-compose.cpu-inference.yml \
+            --profile cpu-inference \
             config >/dev/null
 
           # -----------------------------------------------
@@ -433,23 +479,58 @@ jobs:
           pull_with_retry "bhiv/uniguru-2-api:\$SHORT_SHA"
           pull_with_retry "bhiv/uniguru-2-frontend:\$SHORT_SHA"
           pull_with_retry "nginx:1.27-alpine"
+          pull_with_retry "\${LLAMA_SERVER_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}"
 
           # -----------------------------------------------
-          # Start deployment
-          #
-          # IMPORTANT:
-          # --force-recreate ensures nginx is recreated too.
-          # This prevents stale Docker service IPs from being
-          # retained by nginx after frontend/bridge recreation.
+          # Idempotent Qwen Q4_K_M model provisioning from HF
+          # -----------------------------------------------
+
+          echo "Provisioning approved Qwen model release..."
+          sudo mkdir -p /var/lib/uniguru/models/releases /var/lib/uniguru/models/staging /var/lib/uniguru/models/active
+          sudo chmod 0755 /var/lib/uniguru/models /var/lib/uniguru/models/releases /var/lib/uniguru/models/staging /var/lib/uniguru/models/active
+          MODEL_REV_ARG=""
+          if [ -n "${{ inputs.model_revision }}" ]; then
+            MODEL_REV_ARG="--revision ${{ inputs.model_revision }}"
+          fi
+          PROV_OUT=\$(docker run --rm --user 0 \
+            -v "\$(pwd)/deploy:/work/deploy:ro" \
+            -v "\$(pwd)/scripts:/work/scripts:ro" \
+            -v /var/lib/uniguru/models:/models \
+            --entrypoint python \
+            "bhiv/uniguru-2-api:\$SHORT_SHA" \
+            /work/scripts/provision_vm_model.py \
+            --manifest /work/deploy/model_release_manifest.json \
+            --models-root /models \
+            \$MODEL_REV_ARG)
+          echo "Model provisioning result: \$PROV_OUT"
+          MODEL_CHANGED=\$(echo "\$PROV_OUT" | python3 -c "import json,sys; print('true' if json.load(sys.stdin).get('changed') else 'false')")
+
+          # -----------------------------------------------
+          # Start deployment (CPU inference + app + nginx)
           # -----------------------------------------------
 
           echo "Starting UniGuru deployment..."
 
           timeout 600s docker compose \
+            --env-file .env.production \
             -f docker-compose.production.yml \
+            -f docker-compose.cpu-inference.yml \
+            --profile cpu-inference \
             up -d \
-            --force-recreate \
             --remove-orphans
+
+          # Recreate nginx + app containers when app images change, without blindly restarting llama-server
+          timeout 300s docker compose \
+            --env-file .env.production \
+            -f docker-compose.production.yml \
+            -f docker-compose.cpu-inference.yml \
+            --profile cpu-inference \
+            up -d --force-recreate --no-deps uniguru-api uniguru-bridge uniguru-frontend uniguru-nginx
+
+          if [ "\$MODEL_CHANGED" = "true" ]; then
+            echo "Model changed; restarting uniguru-llama-server..."
+            docker restart uniguru-llama-server
+          fi
 
           # -----------------------------------------------
           # Validate Nginx configuration after recreation
@@ -466,6 +547,8 @@ jobs:
           # -----------------------------------------------
 
           echo "Waiting for UniGuru services..."
+
+          DEPLOY_OK=0
 
           for i in \$(seq 1 18); do
 
@@ -485,9 +568,18 @@ jobs:
               --format='{{.State.Health.Status}}' \
               uniguru-nginx 2>/dev/null || echo "not-found")
 
+            LLAMA_HEALTH=\$(docker inspect \
+              --format='{{.State.Health.Status}}' \
+              uniguru-llama-server 2>/dev/null || echo "not-found")
+
+            GATEWAY_HEALTH=\$(docker inspect \
+              --format='{{.State.Health.Status}}' \
+              uniguru-inference-gateway 2>/dev/null || echo "not-found")
+
             PUBLIC_HEALTH=0
             PUBLIC_READY=0
             PUBLIC_FRONTEND=0
+            GW_READY=0
 
             if curl -fsS --max-time 10 \
               "http://127.0.0.1:\${PUBLIC_PORT}/health" \
@@ -507,46 +599,108 @@ jobs:
               PUBLIC_FRONTEND=1
             fi
 
+            if docker exec uniguru-api python -c "import os, urllib.request; req=urllib.request.Request('http://uniguru-inference-gateway:8001/ready', headers={'Authorization': 'Bearer ' + os.environ['INFERENCE_GATEWAY_API_KEY']}); urllib.request.urlopen(req, timeout=5)" >/dev/null 2>&1; then
+              GW_READY=1
+            fi
+
             echo \
-              "attempt=\$i api=\$API_HEALTH bridge=\$BRIDGE_HEALTH frontend=\$FRONTEND_HEALTH nginx=\$NGINX_HEALTH health=\$PUBLIC_HEALTH ready=\$PUBLIC_READY frontend_http=\$PUBLIC_FRONTEND"
+              "attempt=\$i api=\$API_HEALTH bridge=\$BRIDGE_HEALTH frontend=\$FRONTEND_HEALTH nginx=\$NGINX_HEALTH llama=\$LLAMA_HEALTH gw=\$GATEWAY_HEALTH health=\$PUBLIC_HEALTH ready=\$PUBLIC_READY gw_ready=\$GW_READY frontend_http=\$PUBLIC_FRONTEND"
 
             if [ "\$API_HEALTH" = "healthy" ] && \
                [ "\$BRIDGE_HEALTH" = "healthy" ] && \
                [ "\$FRONTEND_HEALTH" = "healthy" ] && \
                [ "\$NGINX_HEALTH" = "healthy" ] && \
+               [ "\$LLAMA_HEALTH" = "healthy" ] && \
+               [ "\$GATEWAY_HEALTH" = "healthy" ] && \
                [ "\$PUBLIC_HEALTH" -eq 1 ] && \
                [ "\$PUBLIC_READY" -eq 1 ] && \
+               [ "\$GW_READY" -eq 1 ] && \
                [ "\$PUBLIC_FRONTEND" -eq 1 ]; then
 
-              echo "========================================="
-              echo "UniGuru deployment is healthy."
-              echo "Release: \$SHORT_SHA"
-              echo "URL: http://VM_IP:\${PUBLIC_PORT}"
-              echo "========================================="
+              if [ "\$MODEL_CHANGED" = "true" ]; then
+                if docker exec uniguru-api python -c "import json, os, urllib.request; req=urllib.request.Request('http://uniguru-inference-gateway:8001/v1/chat/completions', data=json.dumps({'messages':[{'role':'user','content':'Reply OK'}],'max_tokens':8,'temperature':0}).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['INFERENCE_GATEWAY_API_KEY']}); r=json.loads(urllib.request.urlopen(req, timeout=30).read().decode()); assert r['choices'][0]['message']['content']"; then
+                  DEPLOY_OK=1
+                else
+                  echo "ERROR: Authenticated inference smoke test failed for new model."
+                  DEPLOY_OK=0
+                fi
+              else
+                DEPLOY_OK=1
+              fi
 
               break
-            fi
-
-            if [ "\$i" -eq 18 ]; then
-
-              echo "========================================="
-              echo "Deployment health check FAILED."
-              echo "========================================="
-
-              docker compose \
-                -f docker-compose.production.yml \
-                ps
-
-              docker compose \
-                -f docker-compose.production.yml \
-                logs --tail=100
-
-              exit 1
             fi
 
             sleep 10
 
           done
+
+          if [ "\$DEPLOY_OK" -ne 1 ]; then
+
+            echo "========================================="
+            echo "Deployment health or smoke check FAILED."
+            echo "========================================="
+
+            if [ "\$MODEL_CHANGED" = "true" ]; then
+              echo "Rolling back newly activated model to previous verified release..."
+              if ! docker run --rm --user 0 \
+                -v /var/lib/uniguru/models:/models \
+                -v "\$(pwd)/scripts:/work/scripts:ro" \
+                --entrypoint python \
+                "bhiv/uniguru-2-api:\$SHORT_SHA" \
+                /work/scripts/provision_vm_model.py --models-root /models --rollback; then
+                echo "CRITICAL: Model rollback failed; leaving deployment in failed/degraded state."
+                exit 1
+              fi
+
+              if ! docker restart uniguru-llama-server; then
+                echo "CRITICAL: Failed to restart uniguru-llama-server during model rollback."
+                exit 1
+              fi
+
+              RESTORE_OK=0
+              for r_i in \$(seq 1 12); do
+                R_LLAMA=\$(docker inspect --format='{{.State.Health.Status}}' uniguru-llama-server 2>/dev/null || echo "not-found")
+                R_GW=0
+                if docker exec uniguru-api python -c "import os, urllib.request; req=urllib.request.Request('http://uniguru-inference-gateway:8001/ready', headers={'Authorization': 'Bearer ' + os.environ['INFERENCE_GATEWAY_API_KEY']}); urllib.request.urlopen(req, timeout=5)" >/dev/null 2>&1; then
+                  R_GW=1
+                fi
+                echo "rollback_model_attempt=\$r_i llama=\$R_LLAMA gw_ready=\$R_GW"
+                if [ "\$R_LLAMA" = "healthy" ] && [ "\$R_GW" -eq 1 ]; then
+                  RESTORE_OK=1
+                  break
+                fi
+                sleep 10
+              done
+              if [ "\$RESTORE_OK" -ne 1 ]; then
+                echo "CRITICAL: Restored llama-server did not become healthy after model rollback."
+                exit 1
+              fi
+              echo "Previous verified model restored and healthy; failing deployment because candidate model failed."
+            fi
+
+            docker compose \
+              --env-file .env.production \
+              -f docker-compose.production.yml \
+              -f docker-compose.cpu-inference.yml \
+              --profile cpu-inference \
+              ps
+
+            docker compose \
+              --env-file .env.production \
+              -f docker-compose.production.yml \
+              -f docker-compose.cpu-inference.yml \
+              --profile cpu-inference \
+              logs --tail=100
+
+            exit 1
+          fi
+
+          echo "========================================="
+          echo "UniGuru deployment is healthy."
+          echo "Release: \$SHORT_SHA"
+          echo "URL: http://VM_IP:\${PUBLIC_PORT}"
+          echo "========================================="
 
           docker logout || true
 
@@ -660,6 +814,8 @@ jobs:
           # Generate rollback Compose file
           # -----------------------------------------------
 
+          test -s .env.production
+
           sed \
             -e "s|IMG_TAG|\$LAST_GOOD_TAG|g" \
             -e "s|bhiv/uniguru-2-api:latest|bhiv/uniguru-2-api:\$LAST_GOOD_TAG|g" \
@@ -667,8 +823,15 @@ jobs:
             docker-compose.production.template.yml \
             > docker-compose.production.yml
 
+          python3 scripts/provision_vm_model.py \
+            --rewrite-gateway-compose docker-compose.cpu-inference.yml \
+            --image-tag "\$LAST_GOOD_TAG"
+
           timeout 60s docker compose \
+            --env-file .env.production \
             -f docker-compose.production.yml \
+            -f docker-compose.cpu-inference.yml \
+            --profile cpu-inference \
             config >/dev/null
 
           # -----------------------------------------------
@@ -680,18 +843,18 @@ jobs:
           docker pull "nginx:1.27-alpine"
 
           # -----------------------------------------------
-          # Roll back
-          #
-          # IMPORTANT:
-          # Force recreation also refreshes Nginx so it
-          # resolves current frontend/bridge service IPs.
+          # Roll back application containers (preserve healthy model/llama-server)
           # -----------------------------------------------
 
           timeout 600s docker compose \
+            --env-file .env.production \
             -f docker-compose.production.yml \
+            -f docker-compose.cpu-inference.yml \
+            --profile cpu-inference \
             up -d \
+            --no-deps \
             --force-recreate \
-            --remove-orphans
+            uniguru-api uniguru-bridge uniguru-frontend uniguru-nginx uniguru-inference-gateway
 
           # -----------------------------------------------
           # Validate Nginx configuration
@@ -776,11 +939,17 @@ jobs:
             if [ "\$i" -eq 18 ]; then
 
               docker compose \
+                --env-file .env.production \
                 -f docker-compose.production.yml \
+                -f docker-compose.cpu-inference.yml \
+                --profile cpu-inference \
                 ps
 
               docker compose \
+                --env-file .env.production \
                 -f docker-compose.production.yml \
+                -f docker-compose.cpu-inference.yml \
+                --profile cpu-inference \
                 logs --tail=100
 
               echo "Rollback health check failed."

@@ -1,6 +1,6 @@
 """
-RAG Prompt Formatter for UniGuru LLM Fine-Tuning and Inference.
-Formats records according to the canonical RAG instruction template.
+RAG & ChatML Prompt Formatter for UniGuru LLM Fine-Tuning and Inference.
+Formats records according to standard ChatML (<|im_start|>) and canonical RAG instruction templates.
 """
 from __future__ import annotations
 
@@ -33,11 +33,18 @@ You are a helpful assistant. You must answer the user's question using ONLY the 
 """
 
 
+def format_chatml_record(messages: List[Dict[str, str]], eos_token: str = "<|im_end|>") -> str:
+    """Format a list of message turns into canonical ChatML string."""
+    text_parts = []
+    for msg in messages:
+        role = msg.get("role", "user").strip()
+        content = msg.get("content", "").strip()
+        text_parts.append(f"<|im_start|>{role}\n{content}{eos_token}")
+    return "\n".join(text_parts) + "\n"
+
+
 def format_rag_record(record: Dict[str, str], eos_token: str = "") -> str:
-    """
-    Format a single (context, question, answer) record into training text.
-    Appends eos_token if provided.
-    """
+    """Format a single (context, question, answer) record into training text."""
     context = record.get("context", "").strip()
     question = record.get("question", "").strip()
     answer = record.get("answer", "").strip()
@@ -53,9 +60,7 @@ def format_rag_record(record: Dict[str, str], eos_token: str = "") -> str:
 
 
 def format_rag_inference_prompt(context: str, question: str) -> str:
-    """
-    Format context and question into the prompt ready for model generation.
-    """
+    """Format context and question into the prompt ready for model generation."""
     return RAG_INFERENCE_TEMPLATE.format(
         context=context.strip(),
         question=question.strip(),
@@ -63,15 +68,17 @@ def format_rag_inference_prompt(context: str, question: str) -> str:
 
 
 def format_dataset_for_sft(
-    records: List[Dict[str, str]], eos_token: str = ""
+    records: List[Dict[str, Any]], eos_token: str = "<|im_end|>"
 ) -> List[Dict[str, str]]:
     """
-    Transforms a list of raw records into a list of dicts with a 'text' field
+    Transforms a list of raw records (ChatML or RAG) into a list of dicts with a 'text' field
     compatible with HuggingFace TRL SFTTrainer.
     """
     formatted = []
     for r in records:
-        text = format_rag_record(r, eos_token=eos_token)
+        if "messages" in r:
+            text = format_chatml_record(r["messages"], eos_token=eos_token)
+        else:
+            text = format_rag_record(r, eos_token=eos_token)
         formatted.append({"text": text})
     return formatted
-

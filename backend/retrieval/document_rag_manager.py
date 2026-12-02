@@ -24,19 +24,38 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
 # Internal preprocessing imports
 from backend.preprocessing.extractor import DocumentExtractor, ExtractedDocument
-from backend.preprocessing.chunker import TextChunk, TextChunker
+from backend.preprocessing.extraction_contract import ExtractionStatus
+from backend.preprocessing.chunking_contract import ChunkingConfig, StructuredChunk
+from backend.preprocessing.chunker import IntelligentDocumentChunker, TextChunk, TextChunker
+from backend.retrieval.document_store import DocumentMetadataStore, ProcessingStatus
+from backend.retrieval.hybrid_retriever import HybridRetriever, RetrievalConfig
 
 logger = logging.getLogger("uniguru.retrieval.document_rag")
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-UPLOAD_DOCS_DIR = _PROJECT_ROOT / "backend" / "data" / "uploaded_docs"
-UPLOAD_DOCS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def default_upload_docs_dir() -> Path:
+    configured = os.getenv("UNIGURU_UPLOAD_DOCS_DIR", "").strip()
+    if configured:
+        return Path(configured)
+    if os.getenv("UNIGURU_ENVIRONMENT", "").strip().lower() == "production":
+        return Path("/var/lib/uniguru/uploaded_docs")
+    return _PROJECT_ROOT / "backend" / "data" / "uploaded_docs"
+
+
+UPLOAD_DOCS_DIR = default_upload_docs_dir()
+try:
+    UPLOAD_DOCS_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    pass
 
 
 @dataclass
@@ -50,6 +69,15 @@ class IndexedDocumentChunk:
     text: str
     char_count: int
     embedding: Optional[List[float]] = None
+    user_id: str = "default_user"
+    session_id: str = "default_session"
+    token_count: int = 0
+    content_type: str = "prose"
+    heading_context: str = ""
+    slide_number: Optional[int] = None
+    sheet_name: Optional[str] = None
+    source_block_ids: List[str] = field(default_factory=list)
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -70,6 +98,12 @@ class UploadedDocumentRecord:
     chunks: List[IndexedDocumentChunk]
     cached_summary: Optional[str] = None
     created_at: float = field(default_factory=time.time)
+    user_id: str = "default_user"
+    session_id: str = "default_session"
+    status: str = ProcessingStatus.INDEXED.value
+    error: Optional[str] = None
+    content_hash: str = ""
+    index_path: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -83,7 +117,64 @@ class UploadedDocumentRecord:
             "chunk_count": len(self.chunks),
             "cached_summary": self.cached_summary,
             "created_at": self.created_at,
+            "user_id": self.user_id,
+            "session_id": self.session_id,
+            "status": self.status,
+            "error": self.error,
         }
+
+    def to_storage_dict(self) -> Dict[str, Any]:
+        d = self.to_dict()
+        d["file_path"] = self.file_path
+        d["content_hash"] = self.content_hash
+        d["index_path"] = self.index_path
+        d["chunks"] = [c.to_dict() for c in self.chunks]
+        return d
+
+    @classmethod
+    def from_storage_dict(cls, data: Dict[str, Any]) -> "UploadedDocumentRecord":
+        raw_chunks = data.get("chunks") or []
+        chunks = [
+            IndexedDocumentChunk(
+                chunk_id=str(c["chunk_id"]),
+                document_id=str(c.get("document_id") or data["document_id"]),
+                file_name=str(c.get("file_name") or data["file_name"]),
+                chunk_index=int(c.get("chunk_index", 0)),
+                page_number=int(c.get("page_number", 1)),
+                section=str(c.get("section", "General")),
+                text=str(c.get("text", "")),
+                char_count=int(c.get("char_count", len(str(c.get("text", ""))))),
+                user_id=str(c.get("user_id") or data.get("user_id", "default_user")),
+                session_id=str(c.get("session_id") or data.get("session_id", "default_session")),
+                token_count=int(c.get("token_count", 0)),
+                content_type=str(c.get("content_type", "prose")),
+                heading_context=str(c.get("heading_context", "")),
+                slide_number=c.get("slide_number"),
+                sheet_name=c.get("sheet_name"),
+                source_block_ids=list(c.get("source_block_ids") or []),
+                metadata=dict(c.get("metadata") or {}),
+            )
+            for c in raw_chunks
+        ]
+        return cls(
+            document_id=str(data["document_id"]),
+            file_name=str(data["file_name"]),
+            file_type=str(data.get("file_type", "txt")),
+            file_path=str(data.get("file_path", "")),
+            file_size_bytes=int(data.get("file_size_bytes", 0)),
+            char_count=int(data.get("char_count", 0)),
+            page_count=int(data.get("page_count", 1)),
+            title=str(data.get("title", data["file_name"])),
+            chunks=chunks,
+            cached_summary=data.get("cached_summary"),
+            created_at=float(data.get("created_at", time.time())),
+            user_id=str(data.get("user_id", "default_user")),
+            session_id=str(data.get("session_id", "default_session")),
+            status=str(data.get("status", ProcessingStatus.INDEXED.value)),
+            error=data.get("error"),
+            content_hash=str(data.get("content_hash", "")),
+            index_path=str(data.get("index_path", "")),
+        )
 
 
 class DocumentRAGManager:
@@ -91,14 +182,22 @@ class DocumentRAGManager:
 
     _instance: Optional["DocumentRAGManager"] = None
 
-    def __init__(self):
-        # session_id -> list of document_id
+    def __init__(self, store: Optional[DocumentMetadataStore] = None):
+        # session_id -> list of document_id (worker-local cache backed by DocumentMetadataStore)
         self._session_docs: Dict[str, List[str]] = {}
-        # document_id -> UploadedDocumentRecord
+        # session_id -> authenticated owner user_id (worker-local cache backed by DocumentMetadataStore)
+        self._session_owners: Dict[str, str] = {}
+        # document_id -> UploadedDocumentRecord (worker-local cache backed by DocumentMetadataStore)
         self._documents: Dict[str, UploadedDocumentRecord] = {}
         # document_id -> (chunk_ids, numpy embedding matrix)
         self._embedding_cache: Dict[str, Tuple[List[str], np.ndarray]] = {}
+        self._store: DocumentMetadataStore = store or DocumentMetadataStore()
+        self._index_lock = Lock()
         self._embedder = None
+        self._chunking_config = ChunkingConfig()
+        self._intelligent_chunker = IntelligentDocumentChunker(self._chunking_config)
+        self._retrieval_config = RetrievalConfig()
+        self._hybrid_retriever = HybridRetriever(self._retrieval_config)
         self._chunker = TextChunker(chunk_size=800, chunk_overlap=150, min_chunk_size=80)
 
     @classmethod
@@ -109,109 +208,213 @@ class DocumentRAGManager:
 
     def _get_embedder(self):
         if self._embedder is None:
-            try:
-                # Try reusing the loaded model from unified_rag_engine
-                from backend.retrieval.unified_rag_engine import get_rag_engine
-                engine = get_rag_engine()
-                if hasattr(engine, "model") and engine.model is not None:
-                    self._embedder = engine.model
-                    return self._embedder
-            except Exception:
-                pass
+            configured_model = os.getenv("UNIGURU_EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2").strip()
+            if configured_model == "sentence-transformers/all-MiniLM-L6-v2":
+                try:
+                    # Try reusing the loaded model from unified_rag_engine
+                    from backend.retrieval.unified_rag_engine import get_rag_engine
+                    engine = get_rag_engine()
+                    if hasattr(engine, "model") and engine.model is not None:
+                        self._embedder = engine.model
+                        return self._embedder
+                except Exception:
+                    pass
             from sentence_transformers import SentenceTransformer
-            self._embedder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+            self._embedder = SentenceTransformer(configured_model)
         return self._embedder
+
+    @staticmethod
+    def _is_anonymous_blocked(allow_anonymous_default: Optional[bool] = None) -> bool:
+        is_prod = (
+            os.getenv("UNIGURU_ENVIRONMENT", "").strip().lower() == "production"
+            or bool(os.getenv("RENDER", "").strip())
+        )
+        if is_prod:
+            return True
+        if allow_anonymous_default is False:
+            return True
+        if allow_anonymous_default is True:
+            return False
+        env_flag = os.getenv("UNIGURU_ALLOW_ANONYMOUS_DOCS", "").strip().lower()
+        if env_flag in {"0", "false", "no", "off"}:
+            return True
+        return False
+
+    @staticmethod
+    def _index_file_path(session_id: str, doc_id: str) -> Path:
+        safe_sess = re.sub(r"[^a-zA-Z0-9._-]", "_", session_id)
+        safe_doc = re.sub(r"[^a-zA-Z0-9._-]", "_", doc_id)
+        return UPLOAD_DOCS_DIR / safe_sess / f"{safe_doc}.index.npz"
+
+    @staticmethod
+    def _save_index(index_path: Path, chunk_ids: List[str], matrix: np.ndarray) -> None:
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = index_path.with_name(f"{index_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            with open(tmp_path, "wb") as handle:
+                np.savez(
+                    handle,
+                    chunk_ids=np.array(chunk_ids, dtype=object),
+                    embeddings=np.asarray(matrix, dtype=np.float32),
+                )
+            os.replace(tmp_path, index_path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    def _load_or_recover_index(self, record: UploadedDocumentRecord) -> Optional[Tuple[List[str], np.ndarray]]:
+        cached = self._embedding_cache.get(record.document_id)
+        if cached is not None:
+            c_ids, mat = cached
+            if len(c_ids) == len(record.chunks) and mat.ndim == 2 and mat.shape[0] == len(record.chunks):
+                return cached
+
+        idx_path = Path(record.index_path) if record.index_path else self._index_file_path(record.session_id, record.document_id)
+        if idx_path.is_file():
+            try:
+                with np.load(idx_path, allow_pickle=True) as npz:
+                    c_ids = [str(x) for x in npz["chunk_ids"].tolist()]
+                    mat = np.asarray(npz["embeddings"], dtype=np.float32)
+                if len(c_ids) == len(record.chunks) and mat.ndim == 2 and mat.shape[0] == len(record.chunks):
+                    self._embedding_cache[record.document_id] = (c_ids, mat)
+                    return c_ids, mat
+                logger.warning("Index shape mismatch for doc '%s'; rebuilding index.", record.document_id)
+            except Exception as exc:
+                logger.warning("Corrupted or unreadable index for doc '%s' (%s); rebuilding index.", record.document_id, exc)
+
+        # Recover index from persisted chunks (or source file if chunks missing)
+        if not record.chunks and record.file_path and Path(record.file_path).is_file():
+            try:
+                rebuilt = self.process_and_index_file(
+                    file_path=record.file_path,
+                    session_id=record.session_id,
+                    custom_file_name=record.file_name,
+                    user_id=record.user_id,
+                )
+                return self._embedding_cache.get(rebuilt.document_id)
+            except Exception as exc:
+                logger.error("Failed to re-extract missing chunks for doc '%s': %s", record.document_id, exc)
+                self._store.update_document_status(record.document_id, ProcessingStatus.FAILED, error=str(exc))
+                return None
+
+        if not record.chunks:
+            self._store.update_document_status(
+                record.document_id,
+                ProcessingStatus.FAILED,
+                error="Missing chunks and index file cannot be recovered.",
+            )
+            return None
+
+        try:
+            embedder = self._get_embedder()
+            texts = [c.text for c in record.chunks]
+            embeddings = embedder.encode(texts, normalize_embeddings=True, show_progress_bar=False)
+            matrix = np.asarray(embeddings, dtype=np.float32)
+            c_ids = [c.chunk_id for c in record.chunks]
+            self._save_index(idx_path, c_ids, matrix)
+            record.index_path = str(idx_path)
+            self._embedding_cache[record.document_id] = (c_ids, matrix)
+            return c_ids, matrix
+        except Exception as exc:
+            logger.error("Failed to rebuild index for doc '%s': %s", record.document_id, exc)
+            self._store.update_document_status(record.document_id, ProcessingStatus.FAILED, error=str(exc))
+            return None
 
     def process_and_index_file(
         self,
         file_path: Path | str,
         session_id: str,
         custom_file_name: Optional[str] = None,
+        user_id: str = "default_user",
+        allow_anonymous_default: Optional[bool] = None,
     ) -> UploadedDocumentRecord:
-        """Parse, extract, chunk, embed, and register an uploaded file for a session."""
+        """Parse, extract, structure-chunk, validate, embed, and persistently register an uploaded file."""
         path = Path(file_path)
         if not path.is_file():
             raise FileNotFoundError(f"File not found: {path}")
 
+        effective_user = (user_id or "").strip() or "default_user"
+        if effective_user == "default_user" and self._is_anonymous_blocked(allow_anonymous_default):
+            raise PermissionError("Unauthorized: anonymous document indexing is disabled.")
+
         file_name = custom_file_name or path.name
-        logger.info(f"Indexing uploaded document '{file_name}' for session '{session_id}'...")
+        logger.info(f"Indexing uploaded document '{file_name}' for session '{session_id}' (user='{effective_user}')...")
+
+        # Check persistent session ownership & expiration before heavy work
+        persisted_sess = self._store.get_session(session_id)
+        if persisted_sess is not None:
+            if self._store.is_session_expired(persisted_sess):
+                raise PermissionError(f"Session '{session_id}' has expired.")
+            if persisted_sess["owner_id"] != effective_user:
+                raise PermissionError(
+                    f"User '{effective_user}' is not authorized to index into session '{session_id}' owned by '{persisted_sess['owner_id']}'."
+                )
+        existing_session_owner = self._session_owners.get(session_id)
+        if existing_session_owner is not None and existing_session_owner != effective_user:
+            raise PermissionError(
+                f"User '{effective_user}' is not authorized to index into session '{session_id}' owned by '{existing_session_owner}'."
+            )
 
         # 1. Extraction
         extracted_doc: ExtractedDocument = DocumentExtractor.extract(path)
+        if extracted_doc.status in (
+            ExtractionStatus.OCR_REQUIRED,
+            ExtractionStatus.PASSWORD_PROTECTED,
+            ExtractionStatus.CORRUPTED,
+            ExtractionStatus.UNSUPPORTED_FORMAT,
+            ExtractionStatus.FAILED,
+        ):
+            raise ValueError(
+                f"Document '{file_name}' extraction failed ({extracted_doc.status.value}): "
+                f"{extracted_doc.error or 'No readable content'}"
+            )
+
         raw_text = extracted_doc.raw_text.strip()
-        if not raw_text:
+        if not raw_text or extracted_doc.status == ExtractionStatus.EMPTY:
             raise ValueError(f"Extracted document '{file_name}' contains no readable text.")
 
         doc_id = extracted_doc.document_id
+        content_hash = hashlib.sha256(path.read_bytes()).hexdigest()
 
-        # 2. Chunking
-        raw_chunks: List[TextChunk] = self._chunker.chunk_document(
-            text=raw_text,
-            document_id=doc_id,
-            language="multilingual",
-            domain="user_uploaded",
-            default_page_number=1,
-        )
-
-        if not raw_chunks:
-            # Fallback if chunker didn't produce chunks (e.g. short doc)
-            raw_chunks = [
-                TextChunk(
-                    chunk_id=f"{doc_id}_c0",
-                    document_id=doc_id,
-                    chunk_index=0,
-                    page_number=1,
-                    text=raw_text,
-                    char_count=len(raw_text),
-                    word_count=len(raw_text.split()),
-                    language="multilingual",
-                    domain="user_uploaded",
-                )
-            ]
-
-        # Determine page mappings if multi-page extracted
-        indexed_chunks: List[IndexedDocumentChunk] = []
-        texts_to_embed: List[str] = []
-
-        for i, chunk in enumerate(raw_chunks):
-            # Attempt page attribution if pages exist
-            page_no = 1
-            if extracted_doc.pages:
-                # Find approximate page matching chunk text
-                for p in extracted_doc.pages:
-                    if chunk.text[:40] in p.raw_text:
-                        page_no = p.page_number
-                        break
-
-            # Find approximate section/heading if present
-            section = "General"
-            heading_match = re.search(r"^(?:#+|\bChapter|\bSection|\bPart)\s+([^\n]+)", chunk.text, re.MULTILINE | re.IGNORECASE)
-            if heading_match:
-                section = heading_match.group(0).strip(" #:*")
-
-            chunk_obj = IndexedDocumentChunk(
-                chunk_id=f"{doc_id}_{i}",
-                document_id=doc_id,
-                file_name=file_name,
-                chunk_index=i,
-                page_number=page_no,
-                section=section,
-                text=chunk.text,
-                char_count=len(chunk.text),
+        # Strict document ownership check on re-ingestion (persistent + in-memory, no default_user bypass)
+        persisted_doc = self._store.get_document(doc_id)
+        if persisted_doc is not None and persisted_doc.get("user_id") != effective_user:
+            raise PermissionError(
+                f"User '{effective_user}' is not authorized to overwrite document '{doc_id}' owned by '{persisted_doc.get('user_id')}'."
             )
-            indexed_chunks.append(chunk_obj)
-            texts_to_embed.append(chunk.text)
+        existing_rec = self._documents.get(doc_id)
+        if existing_rec is not None and existing_rec.user_id != effective_user:
+            raise PermissionError(
+                f"User '{effective_user}' is not authorized to overwrite document '{doc_id}' owned by '{existing_rec.user_id}'."
+            )
 
-        # 3. Dense Embedding Generation
-        embedder = self._get_embedder()
-        embeddings = embedder.encode(texts_to_embed, normalize_embeddings=True, show_progress_bar=False)
-        embedding_matrix = np.array(embeddings, dtype=np.float32)
+        index_path = self._index_file_path(session_id, doc_id)
 
-        chunk_ids = [c.chunk_id for c in indexed_chunks]
-        self._embedding_cache[doc_id] = (chunk_ids, embedding_matrix)
+        # Duplicate upload fast-path: same user, session, hash, INDEXED status, and valid index file
+        if (
+            persisted_doc is not None
+            and persisted_doc.get("user_id") == effective_user
+            and persisted_doc.get("session_id") == session_id
+            and persisted_doc.get("content_hash") == content_hash
+            and persisted_doc.get("status") == ProcessingStatus.INDEXED.value
+            and index_path.is_file()
+        ):
+            rec = UploadedDocumentRecord.from_storage_dict(persisted_doc)
+            if self._load_or_recover_index(rec) is not None:
+                with self._index_lock:
+                    self._documents[doc_id] = rec
+                    self._session_owners[session_id] = effective_user
+                    self._session_docs.setdefault(session_id, [])
+                    if doc_id not in self._session_docs[session_id]:
+                        self._session_docs[session_id].append(doc_id)
+                self._store.append_session_document(session_id, effective_user, doc_id)
+                return rec
 
-        # 4. Create Document Record
-        record = UploadedDocumentRecord(
+        # Record PENDING -> PROCESSING state before chunking/embedding
+        pending_record = UploadedDocumentRecord(
             document_id=doc_id,
             file_name=file_name,
             file_type=extracted_doc.file_type,
@@ -220,48 +423,174 @@ class DocumentRAGManager:
             char_count=len(raw_text),
             page_count=len(extracted_doc.pages) if extracted_doc.pages else 1,
             title=extracted_doc.title or file_name,
-            chunks=indexed_chunks,
+            chunks=[],
+            user_id=effective_user,
+            session_id=session_id,
+            status=ProcessingStatus.PROCESSING.value,
+            content_hash=content_hash,
+            index_path=str(index_path),
         )
-        self._documents[doc_id] = record
+        self._store.upsert_document(pending_record.to_storage_dict())
 
-        # 5. Associate with session
-        if session_id not in self._session_docs:
-            self._session_docs[session_id] = []
-        if doc_id not in self._session_docs[session_id]:
-            self._session_docs[session_id].append(doc_id)
+        try:
+            # 2. Structure-aware, token-budgeted chunking
+            structured_chunks: List[StructuredChunk] = self._intelligent_chunker.chunk_extracted_document(
+                extracted_doc=extracted_doc,
+                user_id=effective_user,
+                session_id=session_id,
+            )
 
-        logger.info(
-            f"Successfully indexed document '{file_name}' (ID: {doc_id}): "
-            f"{len(raw_text)} chars, {len(indexed_chunks)} chunks, {record.page_count} pages."
-        )
-        return record
+            if not structured_chunks:
+                raise ValueError(f"Chunking produced zero valid chunks for '{file_name}'.")
+
+            indexed_chunks: List[IndexedDocumentChunk] = []
+            texts_to_embed: List[str] = []
+
+            for s_chunk in structured_chunks:
+                chunk_obj = IndexedDocumentChunk(
+                    chunk_id=s_chunk.chunk_id,
+                    document_id=doc_id,
+                    file_name=file_name,
+                    chunk_index=s_chunk.chunk_index,
+                    page_number=s_chunk.page_number,
+                    section=s_chunk.section,
+                    text=s_chunk.text,
+                    char_count=s_chunk.char_count,
+                    user_id=effective_user,
+                    session_id=session_id,
+                    token_count=s_chunk.token_count,
+                    content_type=s_chunk.content_type,
+                    heading_context=s_chunk.heading_context,
+                    slide_number=s_chunk.slide_number,
+                    sheet_name=s_chunk.sheet_name,
+                    source_block_ids=s_chunk.source_block_ids,
+                    metadata=s_chunk.metadata,
+                )
+                indexed_chunks.append(chunk_obj)
+                contextual_headers = os.getenv("UNIGURU_ENABLE_CONTEXTUAL_HEADERS", "true").strip().lower() in {"1", "true", "yes", "on"}
+                if contextual_headers:
+                    sec_label = s_chunk.heading_context or s_chunk.section or "General"
+                    texts_to_embed.append(f"[Document: {file_name} | Section: {sec_label}] {s_chunk.text}")
+                else:
+                    texts_to_embed.append(s_chunk.text)
+
+            # 3. Dense Embedding Generation & atomic disk persistence
+            embedder = self._get_embedder()
+            embeddings = embedder.encode(texts_to_embed, normalize_embeddings=True, show_progress_bar=False)
+            embedding_matrix = np.array(embeddings, dtype=np.float32)
+            chunk_ids = [c.chunk_id for c in indexed_chunks]
+
+            self._save_index(index_path, chunk_ids, embedding_matrix)
+
+            # 4. Create / Replace Document Record and persist INDEXED state
+            record = UploadedDocumentRecord(
+                document_id=doc_id,
+                file_name=file_name,
+                file_type=extracted_doc.file_type,
+                file_path=str(path.resolve()),
+                file_size_bytes=extracted_doc.file_size_bytes,
+                char_count=len(raw_text),
+                page_count=len(extracted_doc.pages) if extracted_doc.pages else 1,
+                title=extracted_doc.title or file_name,
+                chunks=indexed_chunks,
+                user_id=effective_user,
+                session_id=session_id,
+                status=ProcessingStatus.INDEXED.value,
+                content_hash=content_hash,
+                index_path=str(index_path),
+            )
+            self._store.upsert_document(record.to_storage_dict())
+            self._store.append_session_document(session_id, effective_user, doc_id)
+
+            with self._index_lock:
+                self._embedding_cache[doc_id] = (chunk_ids, embedding_matrix)
+                self._documents[doc_id] = record
+                self._session_owners[session_id] = effective_user
+                if session_id not in self._session_docs:
+                    self._session_docs[session_id] = []
+                if doc_id not in self._session_docs[session_id]:
+                    self._session_docs[session_id].append(doc_id)
+
+            logger.info(
+                f"Successfully indexed document '{file_name}' (ID: {doc_id}): "
+                f"{len(raw_text)} chars, {len(indexed_chunks)} structured chunks, {record.page_count} pages."
+            )
+            return record
+        except Exception as exc:
+            try:
+                self._store.update_document_status(doc_id, ProcessingStatus.FAILED, error=str(exc))
+            except Exception:
+                pass
+            raise
 
     def index_raw_text(
         self,
         raw_text: str,
         file_name: str,
         session_id: str,
+        user_id: str = "default_user",
     ) -> UploadedDocumentRecord:
         """Indexes raw text directly (e.g. extracted from client or text snippet)."""
         clean_text = raw_text.strip()
         if not clean_text:
             raise ValueError("Raw document text cannot be empty.")
 
-        # Save to disk for durability
+        # If this filename was already uploaded & indexed in the session (e.g. via /chat/upload),
+        # preserve the full binary-extracted index instead of overwriting it with a text snippet.
+        for existing in self.get_session_documents(session_id):
+            if existing.file_name == file_name and existing.user_id == user_id:
+                return existing
+
+        # Save to disk as .txt so DocumentExtractor never treats plain text as a binary PDF/DOCX/XLSX.
         session_dir = UPLOAD_DOCS_DIR / session_id
         session_dir.mkdir(parents=True, exist_ok=True)
-        file_path = session_dir / file_name
+        safe_name = Path(file_name).name
+        disk_name = safe_name if Path(safe_name).suffix.lower() in {".txt", ".md"} else f"{safe_name}.txt"
+        file_path = session_dir / disk_name
         file_path.write_text(clean_text, encoding="utf-8")
 
-        return self.process_and_index_file(file_path=file_path, session_id=session_id, custom_file_name=file_name)
+        return self.process_and_index_file(
+            file_path=file_path,
+            session_id=session_id,
+            custom_file_name=file_name,
+            user_id=user_id,
+        )
+
+    def _hydrate_session_from_store(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """Load session ownership and indexed documents from persistent store into worker cache."""
+        sess = self._store.get_session(session_id)
+        if not sess:
+            return None
+        if self._store.is_session_expired(sess):
+            return sess
+
+        doc_ids: List[str] = []
+        for raw_doc in self._store.get_session_documents(session_id):
+            if raw_doc.get("status") != ProcessingStatus.INDEXED.value:
+                continue
+            rec = UploadedDocumentRecord.from_storage_dict(raw_doc)
+            doc_ids.append(rec.document_id)
+            with self._index_lock:
+                self._documents[rec.document_id] = rec
+        with self._index_lock:
+            self._session_owners[session_id] = sess["owner_id"]
+            self._session_docs[session_id] = doc_ids
+        return sess
 
     def get_session_documents(self, session_id: str) -> List[UploadedDocumentRecord]:
-        """Returns all active documents registered for a given session."""
+        """Returns all active INDEXED documents registered for a given session (multi-worker safe)."""
+        sess = self._hydrate_session_from_store(session_id)
+        if sess is not None and self._store.is_session_expired(sess):
+            return []
         doc_ids = self._session_docs.get(session_id, [])
-        return [self._documents[d] for d in doc_ids if d in self._documents]
+        return [
+            self._documents[d]
+            for d in doc_ids
+            if d in self._documents and self._documents[d].status == ProcessingStatus.INDEXED.value
+        ]
 
     def has_session_documents(self, session_id: str) -> bool:
-        return bool(self._session_docs.get(session_id))
+        return len(self.get_session_documents(session_id)) > 0
 
     def retrieve_chunks(
         self,
@@ -269,52 +598,169 @@ class DocumentRAGManager:
         session_id: str,
         top_k: int = 5,
         target_doc_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        authenticated_user_id: Optional[str] = None,
+        allow_anonymous_default: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
-        """Retrieve most relevant chunks from active documents in session."""
+        """Retrieve most relevant chunks from authorized documents in session using Hybrid RRF."""
+        results, _ = self.retrieve_chunks_with_diagnostics(
+            query=query,
+            session_id=session_id,
+            top_k=top_k,
+            target_doc_id=target_doc_id,
+            user_id=user_id,
+            authenticated_user_id=authenticated_user_id,
+            allow_anonymous_default=allow_anonymous_default,
+        )
+        return results
+
+    def retrieve_chunks_with_diagnostics(
+        self,
+        query: str,
+        session_id: str,
+        top_k: int = 5,
+        target_doc_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        authenticated_user_id: Optional[str] = None,
+        allow_anonymous_default: Optional[bool] = None,
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """Hybrid dense + lexical RRF retrieval with strict authorization (no default_user exception) and diagnostics."""
+        t0 = time.perf_counter()
+        if not session_id:
+            return [], {"insufficient_evidence": True, "final_evidence_count": 0, "error": "Missing session_id"}
+
+        # Trusted authentication identity must never be overridden by request-supplied user_id
+        if authenticated_user_id is not None:
+            if user_id is not None and user_id != authenticated_user_id:
+                return [], {
+                    "insufficient_evidence": True,
+                    "final_evidence_count": 0,
+                    "error": "Unauthorized: request user_id does not match authenticated identity.",
+                }
+            effective_user = authenticated_user_id
+        else:
+            effective_user = user_id
+
+        # Explicit legacy/anonymous access path for unauthenticated default_user calls
+        if not effective_user or effective_user == "default_user":
+            if self._is_anonymous_blocked(allow_anonymous_default):
+                return [], {
+                    "insufficient_evidence": True,
+                    "final_evidence_count": 0,
+                    "error": "Unauthorized: anonymous default_user access disabled.",
+                }
+            # Legacy unauthenticated callers can ONLY access default_user documents
+            effective_user = "default_user"
+
+        # Verify persistent session ownership & expiration
+        persisted_sess = self._hydrate_session_from_store(session_id)
+        if persisted_sess is not None and self._store.is_session_expired(persisted_sess):
+            return [], {
+                "insufficient_evidence": True,
+                "final_evidence_count": 0,
+                "error": f"Unauthorized: session '{session_id}' has expired.",
+            }
+        session_owner = (
+            persisted_sess["owner_id"]
+            if persisted_sess is not None
+            else self._session_owners.get(session_id)
+        )
+        if session_owner is not None and session_owner != effective_user:
+            return [], {
+                "insufficient_evidence": True,
+                "final_evidence_count": 0,
+                "error": f"Unauthorized: session '{session_id}' is not owned by '{effective_user}'.",
+            }
+
         docs = self.get_session_documents(session_id)
+        # Strict ownership filter: authenticated users NEVER access default_user documents
+        docs = [d for d in docs if d.user_id == effective_user and d.session_id == session_id]
+
+        # Verify document ownership before applying target_doc_id
         if target_doc_id:
             docs = [d for d in docs if d.document_id == target_doc_id]
+
         if not docs:
-            return []
+            return [], {
+                "dense_candidate_count": 0,
+                "lexical_candidate_count": 0,
+                "merged_candidate_count": 0,
+                "final_evidence_count": 0,
+                "best_score": 0.0,
+                "insufficient_evidence": True,
+                "latency_ms": {"dense_ms": 0.0, "lexical_ms": 0.0, "ranking_ms": 0.0, "total_ms": 0.0},
+            }
 
+        t_dense0 = time.perf_counter()
         embedder = self._get_embedder()
-        q_emb = embedder.encode([query], normalize_embeddings=True)[0]
+        q_emb = embedder.encode([query], normalize_embeddings=True, show_progress_bar=False)[0]
 
-        candidates = []
-        query_words = set(re.findall(r"\w+", query.lower()))
+        flat_records: List[Dict[str, Any]] = []
+        flat_dense_scores: List[float] = []
 
         for doc in docs:
-            cache = self._embedding_cache.get(doc.document_id)
+            cache = self._load_or_recover_index(doc)
             if not cache:
                 continue
-            chunk_ids, matrix = cache
-            # Dot product for normalized embeddings = cosine similarity
+            _, matrix = cache
             scores = np.dot(matrix, q_emb)
 
             for idx, score in enumerate(scores):
                 chunk = doc.chunks[idx]
-                sim_score = float(score)
-
-                # Lexical overlap boost (BM25-style keyword matching)
-                chunk_words = set(re.findall(r"\w+", chunk.text.lower()))
-                overlap = len(query_words.intersection(chunk_words))
-                lexical_bonus = min(0.3, overlap * 0.05)
-                composite_score = sim_score + lexical_bonus
-
-                candidates.append({
+                # Enforce per-chunk ownership & session isolation before candidate pooling
+                if chunk.user_id != effective_user or chunk.session_id != session_id:
+                    continue
+                flat_dense_scores.append(float(score))
+                flat_records.append({
                     "chunk_id": chunk.chunk_id,
                     "document_id": doc.document_id,
+                    "document_title": doc.title,
                     "file_name": doc.file_name,
                     "page_number": chunk.page_number,
                     "section": chunk.section,
+                    "heading_context": chunk.heading_context,
+                    "content_type": chunk.content_type,
+                    "token_count": chunk.token_count,
+                    "slide_number": chunk.slide_number,
+                    "sheet_name": chunk.sheet_name,
+                    "source_block_ids": chunk.source_block_ids,
+                    "user_id": chunk.user_id,
+                    "session_id": chunk.session_id,
                     "text": chunk.text,
-                    "score": round(composite_score, 4),
-                    "raw_similarity": round(sim_score, 4),
                     "index": chunk.chunk_index,
                 })
 
-        candidates.sort(key=lambda x: x["score"], reverse=True)
-        return candidates[:top_k]
+        dense_ms = (time.perf_counter() - t_dense0) * 1000.0
+        selected, diagnostics = self._hybrid_retriever.rank_candidates(
+            query=query,
+            chunk_records=flat_records,
+            dense_scores=flat_dense_scores,
+            top_k=top_k,
+        )
+        parent_child_enabled = os.getenv("UNIGURU_ENABLE_PARENT_CHILD_RAG", "false").strip().lower() in {"1", "true", "yes", "on"}
+        if parent_child_enabled and selected:
+            doc_chunk_lookup = {d.document_id: {c.chunk_index: c for c in d.chunks} for d in docs}
+            for item in selected:
+                by_idx = doc_chunk_lookup.get(item.get("document_id"), {})
+                c_idx = item.get("index")
+                if isinstance(c_idx, int) and by_idx:
+                    neighbors = [
+                        by_idx[i].text
+                        for i in (c_idx - 1, c_idx, c_idx + 1)
+                        if i in by_idx and by_idx[i].text
+                    ]
+                    if len(neighbors) > 1:
+                        expanded = "\n\n".join(neighbors)[:2400]
+                        item["child_text"] = item["text"]
+                        item["text"] = expanded
+            diagnostics["parent_child_expanded"] = True
+        else:
+            diagnostics["parent_child_expanded"] = False
+
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        diagnostics["latency_ms"]["dense_ms"] = round(dense_ms, 3)
+        diagnostics["latency_ms"]["total_ms"] = round(total_ms, 3)
+        return selected, diagnostics
 
     def summarize_document(
         self,
@@ -558,11 +1004,27 @@ class DocumentRAGManager:
         if "Document Sources" not in answer:
             answer = f"{answer}{citations_block}"
 
+        # Detect honest calibrated abstention
+        lower_ans = answer.lower()
+        is_abstention = any(
+            phrase in lower_ans
+            for phrase in (
+                "does not contain",
+                "not mentioned",
+                "no verified knowledge",
+                "cannot find",
+                "not found in the document",
+                "not provided in the document",
+                "उपलब्ध नाही",
+                "दस्तऐवजात आढळले नाही",
+            )
+        )
+
         return {
             "answer": answer,
-            "verification_status": "VERIFIED",
-            "confidence": round(min(0.99, max(0.85, top_score)), 3),
-            "citations": unique_citations,
+            "verification_status": "NO_VERIFIED_KNOWLEDGE" if is_abstention else "VERIFIED",
+            "confidence": 0.0 if is_abstention else round(min(0.99, max(0.85, top_score)), 3),
+            "citations": [] if is_abstention else unique_citations,
             "retrieved_chunks": retrieved_chunks,
             "source_type": "uploaded_document",
         }
@@ -612,7 +1074,7 @@ class DocumentRAGManager:
                 json={
                     "messages": messages,
                     "language": target_language,
-                    "max_new_tokens": 512,
+                    "max_new_tokens": int(os.getenv("UNIGURU_MAX_NEW_TOKENS", "2048")),
                 },
                 timeout=30,
             )
@@ -715,7 +1177,7 @@ class DocumentRAGManager:
                 json={
                     "messages": messages,
                     "language": target_language,
-                    "max_new_tokens": 512,
+                    "max_new_tokens": int(os.getenv("UNIGURU_MAX_NEW_TOKENS", "2048")),
                 },
                 timeout=30,
             )
@@ -770,7 +1232,20 @@ class DocumentRAGManager:
         except Exception as e:
             logger.warning(f"LLM call for grounded Q&A failed: {e}")
 
-        # Fallback to first context chunk
+        # Fallback when LLM endpoint is offline: check if key query terms exist in context
+        query_words = set(re.findall(r"\b[a-z]{3,}\b", query.lower())) - {
+            "what", "when", "where", "which", "give", "tell", "explain", "about",
+            "document", "provided", "according", "text", "file", "this", "that",
+            "from", "does", "with", "system", "the"
+        }
+        context_lower = context.lower()
+        matched_words = {w for w in query_words if w in context_lower}
+        missing_words = query_words - matched_words
+
+        # If specific asked terms (e.g. price, cost, date) are absent from evidence, abstain honestly
+        if missing_words and len(matched_words) <= 1:
+            return "The provided document does not contain this information."
+
         first_chunk = context.split("--- Evidence Chunk")[1] if "--- Evidence Chunk" in context else context[:500]
         return f"Based on the provided document:\n\n{first_chunk.strip()}"
 

@@ -1,0 +1,154 @@
+# Optional CPU-only Qwen 2.5 7B inference stack (disabled by default via profile).
+# Conservative defaults tuned for shared 4-vCPU VM (1 active generation, 2 threads, 4096 ctx).
+# Enable only after an approved GGUF Q4_K_M model exists under /var/lib/uniguru/models:
+#   docker compose -f docker-compose.production.yml -f docker-compose.cpu-inference.yml --profile cpu-inference up -d
+#
+# Never copy model weights into application images. Never expose ports publicly.
+
+services:
+  uniguru-llama-server:
+    image: ${LLAMA_SERVER_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    container_name: uniguru-llama-server
+    profiles: ["cpu-inference"]
+    restart: unless-stopped
+    volumes:
+      - ${UNIGURU_MODELS_HOST_DIR:-/var/lib/uniguru/models}:/models:ro
+    command:
+      - --model
+      - /models/active/model.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --threads
+      - ${MODEL_INFERENCE_THREADS:-2}
+      - --parallel
+      - ${MODEL_MAX_CONCURRENT_GENERATIONS:-1}
+      - --ctx-size
+      - ${MODEL_CONTEXT_LENGTH:-4096}
+      - --jinja
+      - --cont-batching
+    expose:
+      - "8080"
+    networks:
+      - uniguru_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  uniguru-llama-controller:
+    image: bhiv/uniguru-2-api:latest
+    container_name: uniguru-llama-controller
+    profiles: ["cpu-inference-auto-update"]
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      PYTHONPATH: /app
+      LLAMA_CONTAINER_NAME: uniguru-llama-server
+      INFERENCE_GATEWAY_API_KEY: ${INFERENCE_GATEWAY_API_KEY:?Set INFERENCE_GATEWAY_API_KEY in deployment environment}
+    # NOTE: Mounting docker.sock even :ro grants Docker daemon API access if compromised.
+    # Isolated to internal `uniguru_inference_ctrl_net` reachable ONLY by uniguru-inference-gateway.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command:
+      - python
+      - -m
+      - uvicorn
+      - inference.llama_controller:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8090"
+      - --workers
+      - "1"
+    expose:
+      - "8090"
+    networks:
+      - uniguru_inference_ctrl_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/control/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  uniguru-inference-gateway:
+    image: bhiv/uniguru-2-api:latest
+    container_name: uniguru-inference-gateway
+    profiles: ["cpu-inference"]
+    restart: unless-stopped
+    depends_on:
+      uniguru-llama-server:
+        condition: service_healthy
+    environment:
+      PYTHONPATH: /app
+      UNIGURU_ENVIRONMENT: production
+      UNIGURU_MODELS_DIR: /models
+      UNIGURU_GGUF_MODEL_PATH: /models/active/model.gguf
+      LLAMA_SERVER_URL: http://uniguru-llama-server:8080
+      LLAMA_RELOAD_URL: http://uniguru-llama-controller:8090
+      HF_MODEL_CHANNEL: ${HF_MODEL_CHANNEL:-production}
+      MODEL_INFERENCE_BACKEND: ${MODEL_INFERENCE_BACKEND:-llama.cpp}
+      MODEL_QUANTIZATION: ${MODEL_QUANTIZATION:-Q4_K_M}
+      MODEL_CONTEXT_LENGTH: ${MODEL_CONTEXT_LENGTH:-4096}
+      MODEL_MAX_GENERATION_TOKENS: ${MODEL_MAX_GENERATION_TOKENS:-1024}
+      MODEL_MAX_CONCURRENT_GENERATIONS: ${MODEL_MAX_CONCURRENT_GENERATIONS:-1}
+      MODEL_QUEUE_CAPACITY: ${MODEL_QUEUE_CAPACITY:-16}
+      MODEL_INFERENCE_THREADS: ${MODEL_INFERENCE_THREADS:-2}
+      MODEL_MAX_INFERENCE_THREADS: ${MODEL_MAX_INFERENCE_THREADS:-4}
+      MODEL_UPDATE_ENABLED: ${MODEL_UPDATE_ENABLED:-false}
+      MODEL_UPDATE_INTERVAL_HOURS: ${MODEL_UPDATE_INTERVAL_HOURS:-24}
+      MODEL_UPDATE_STARTUP_CHECK: ${MODEL_UPDATE_STARTUP_CHECK:-false}
+      MODEL_UPDATE_RETENTION_COUNT: ${MODEL_UPDATE_RETENTION_COUNT:-3}
+      MODEL_UPDATE_RETRY_LIMIT: ${MODEL_UPDATE_RETRY_LIMIT:-3}
+      MODEL_UPDATE_TIMEOUT_SECONDS: ${MODEL_UPDATE_TIMEOUT_SECONDS:-1800}
+      MODEL_UPDATE_MIN_FREE_DISK_GB: ${MODEL_UPDATE_MIN_FREE_DISK_GB:-15}
+      MODEL_AUTO_DEPLOY_ENABLED: ${MODEL_AUTO_DEPLOY_ENABLED:-true}
+      MODEL_ROLLBACK_ENABLED: ${MODEL_ROLLBACK_ENABLED:-true}
+      MODEL_ALLOW_DUAL_MODEL_ACTIVATION: ${MODEL_ALLOW_DUAL_MODEL_ACTIVATION:-false}
+      HF_MODEL_REPOSITORY: ${HF_MODEL_REPOSITORY:-csshivamverma54/uniguru-qwen2.5-7b-multidomain-v002}
+      HF_MODEL_REVISION: ${HF_MODEL_REVISION:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+      INFERENCE_GATEWAY_HOST: 0.0.0.0
+      INFERENCE_GATEWAY_PORT: "8001"
+      INFERENCE_AUTH_REQUIRED: "true"
+      INFERENCE_GATEWAY_API_KEY: ${INFERENCE_GATEWAY_API_KEY:?Set INFERENCE_GATEWAY_API_KEY in deployment environment}
+    volumes:
+      - ${UNIGURU_MODELS_HOST_DIR:-/var/lib/uniguru/models}:/models
+    command:
+      - python
+      - -m
+      - uvicorn
+      - inference.cpu_gateway:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --workers
+      - "1"
+    expose:
+      - "8001"
+    networks:
+      - uniguru_net
+      - uniguru_inference_ctrl_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+networks:
+  uniguru_net:
+    external: false
+  uniguru_inference_ctrl_net:
+    internal: true

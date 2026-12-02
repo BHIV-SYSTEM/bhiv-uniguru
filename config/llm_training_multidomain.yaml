@@ -1,0 +1,76 @@
+# ==============================================================================
+# UniGuru Multi-Domain Qwen 2.5 7B Continued Fine-Tuning Configuration
+# Model: Qwen 2.5 7B Instruct (4-bit NF4 QLoRA Warm-Start)
+# Continuation Adapter: models/adapters/qwen2.5-7b-indic-squad-mr-remediated
+# Target Hardware: NVIDIA GeForce RTX 3080 (10GB) / RTX 3060 (12GB)
+# ==============================================================================
+
+model:
+  name_or_path: "Qwen/Qwen2.5-7B-Instruct"
+  warm_start_adapter: "models/adapters/qwen2.5-7b-indic-squad-mr-remediated"
+  max_seq_length: 2048            # 2048 context length optimized for multi-domain reasoning & coding
+  attn_implementation: "sdpa"     # Native PyTorch Scaled Dot-Product Attention for 2x faster attention
+  load_in_4bit: true
+  bnb_4bit_quant_type: "nf4"
+  bnb_4bit_use_double_quant: true
+  torch_dtype: "bfloat16"
+
+qlora:
+  r: 16
+  lora_alpha: 16
+  lora_dropout: 0.05
+  bias: "none"
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+training:
+  per_device_train_batch_size: 2  # Batch size 2 optimized for RTX 3080
+  gradient_accumulation_steps: 8  # Effective batch size = 16 (2 * 8)
+  learning_rate: 0.00008          # 8e-5 warm-start continuation rate
+  weight_decay: 0.01
+  num_train_epochs: 1
+  max_steps: -1                  # Full stage run
+  warmup_ratio: 0.03
+  lr_scheduler_type: "cosine"
+  logging_steps: 5
+  save_strategy: "steps"
+  save_steps: 50                  # Frequent automatic save points (~15-20 mins)
+  save_total_limit: 5             # Keep top 5 latest save points
+  optim: "paged_adamw_8bit"
+  seed: 3407
+  gradient_checkpointing: true
+  dataloader_pin_memory: true
+  response_only_loss_masking: true
+  assistant_marker: "<|im_start|>assistant\n"
+  eos_token: "<|im_end|>"
+
+hardware:
+  target_device: "cuda"
+  min_required_vram_gb: 8.0
+  fallback_batch_size: 1
+  fallback_gradient_accumulation_steps: 16
+  supports_bf16: true
+
+dataset:
+  train_path: "data/training/multidomain_v002/stage1/train_chatml.jsonl"
+  validation_path: "data/training/multidomain_v002/stage1/val_chatml.jsonl"
+  validation_split: 0.05
+  random_seed: 42
+
+paths:
+  checkpoints_dir: "checkpoints/qwen25_multidomain_v002/stage1"
+  adapter_dir: "models/adapters/qwen25_multidomain_v002"
+  logs_dir: "logs/training_multidomain_v002"
+
+inference:
+  max_new_tokens: 512
+  temperature: 0.3
+  top_p: 0.9
+  repetition_penalty: 1.1
+  do_sample: true
