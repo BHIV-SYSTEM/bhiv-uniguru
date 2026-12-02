@@ -30,6 +30,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-ci.txt
+
       - name: Set short Git SHA
         run: |
           echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
@@ -82,7 +89,7 @@ jobs:
 
       - name: Run Security Scans & Regression Tests
         run: |
-          python -m pip install --no-cache-dir bandit==1.8.3 pip-audit==2.9.0 pytest
+          python -m pip install --no-cache-dir -r backend/requirements-ci.txt
           python -m bandit -r backend/service backend/intelligence backend/bridge -ll -ii
           python -m pip_audit -r backend/requirements.txt || true
           cd frontend && npm ci && npm audit --omit=dev --audit-level=high
