@@ -222,7 +222,11 @@ class ConversationRouter:
         self._llm_url = os.getenv("UNIGURU_LLM_URL", "internal://demo-llm").strip()
         self._llm_model = os.getenv("UNIGURU_LLM_MODEL", "demo-safety-llm").strip()
         self._llm_timeout = float(os.getenv("UNIGURU_LLM_TIMEOUT_SECONDS", "20"))
-        self._llm_api_key = os.getenv("UNIGURU_LLM_API_KEY", "").strip()
+        self._llm_api_key = (
+            os.getenv("UNIGURU_LLM_API_KEY")
+            or os.getenv("INFERENCE_GATEWAY_API_KEY")
+            or ""
+        ).strip()
         self._session_memory: OrderedDict[tuple[str, str], Dict[str, str]] = OrderedDict()
         self._session_memory_lock = threading.Lock()
 
