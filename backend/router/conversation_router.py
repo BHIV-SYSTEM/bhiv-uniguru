@@ -35,6 +35,10 @@ except ImportError:
         detect_followup_instruction,
         extract_previous_qa,
     )
+try:
+    from core.llm_config import resolve_llm_endpoint_config
+except ImportError:
+    from backend.core.llm_config import resolve_llm_endpoint_config
 
 
 class QueryRoutingType(str, Enum):
@@ -217,16 +221,18 @@ class ConversationRouter:
             )
         self._allow_unverified_fallback = bool(allow_unverified_fallback)
         self._breaker = _LatencyCircuitBreaker(threshold_ms=threshold, open_seconds=open_seconds)
-        # Always default to internal demo mode so ROUTE_LLM remains available
-        # even when env files are missing in demo/smoke runs.
-        self._llm_url = os.getenv("UNIGURU_LLM_URL", "internal://demo-llm").strip()
-        self._llm_model = os.getenv("UNIGURU_LLM_MODEL", "demo-safety-llm").strip()
-        self._llm_timeout = float(os.getenv("UNIGURU_LLM_TIMEOUT_SECONDS", "20"))
-        self._llm_api_key = (
-            os.getenv("UNIGURU_LLM_API_KEY")
-            or os.getenv("INFERENCE_GATEWAY_API_KEY")
-            or ""
-        ).strip()
+        # Always default to internal demo mode in non-production local runs
+        # when no gateway key or endpoint is configured.
+        resolved_llm = resolve_llm_endpoint_config(
+            default_url="internal://demo-llm",
+            default_model="demo-safety-llm",
+            default_timeout_seconds=60.0,
+        )
+        self._llm_url = resolved_llm.url
+        self._llm_model = resolved_llm.model
+        self._llm_timeout = resolved_llm.timeout_seconds
+        self._llm_api_key = resolved_llm.api_key
+        self._missing_gateway_credentials = resolved_llm.missing_gateway_credentials
         self._session_memory: OrderedDict[tuple[str, str], Dict[str, str]] = OrderedDict()
         self._session_memory_lock = threading.Lock()
 
@@ -802,6 +808,13 @@ class ConversationRouter:
                 "governance_reason": "LLM route unavailable because no endpoint is configured.",
             }
 
+        if self._missing_gateway_credentials and os.getenv("UNIGURU_ENVIRONMENT", "").strip().lower() == "production":
+            return {
+                "answer": _fallback_answer(),
+                "reason": "ROUTE_LLM gateway authentication credentials are missing.",
+                "governance_reason": "Configuration error: UNIGURU_LLM_API_KEY and INFERENCE_GATEWAY_API_KEY are both missing for inference gateway.",
+            }
+
         llm_url_lower = self._llm_url.lower()
         is_openai_chat_style = "/openai/v1/chat/completions" in llm_url_lower or llm_url_lower.endswith("/chat/completions")
 
@@ -841,6 +854,12 @@ class ConversationRouter:
             response.raise_for_status()
             data = response.json()
         except Exception as exc:
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            logger.warning(
+                "ROUTE_LLM request failed (status=%s, error_type=%s)",
+                status_code,
+                type(exc).__name__,
+            )
             demo_ans = _fallback_answer()
             return {
                 "answer": demo_ans,

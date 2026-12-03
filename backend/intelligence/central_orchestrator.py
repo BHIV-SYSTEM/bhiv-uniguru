@@ -22,6 +22,11 @@ from urllib.parse import urlparse, urlunparse
 
 import requests
 
+try:
+    from core.llm_config import resolve_llm_endpoint_config
+except ImportError:
+    from backend.core.llm_config import resolve_llm_endpoint_config
+
 from backend.intelligence.orchestration_contract import (
     ClaimSupportStatus,
     ConversationContext,
@@ -110,25 +115,22 @@ class CentralOrchestrator:
         llm_api_key: Optional[str] = None,
         llm_model: Optional[str] = None,
     ):
-        # Precedence: explicit arg > UNIGURU_LLM_URL (canonical) > LOCAL_LLM_URL > LLM_ENDPOINT > local default
-        raw_url = (
-            llm_url
-            or os.getenv("UNIGURU_LLM_URL")
-            or os.getenv("LOCAL_LLM_URL")
-            or os.getenv("LLM_ENDPOINT")
-            or "http://127.0.0.1:8001/generate"
-        ).strip()
+        # Precedence: explicit arg > UNIGURU_LLM_URL (canonical) > LOCAL_LLM_URL > LLM_ENDPOINT > gateway/local default
+        resolved_llm = resolve_llm_endpoint_config(
+            explicit_url=llm_url,
+            explicit_model=llm_model,
+            explicit_api_key=llm_api_key,
+            default_url="http://127.0.0.1:8001/generate",
+            default_model="uniguru-qwen2.5-7b-edu",
+            default_timeout_seconds=60.0,
+        )
+        raw_url = resolved_llm.url
         if not raw_url.startswith(("http://", "https://")):
             logger.warning("Invalid LLM URL %r; falling back to http://127.0.0.1:8001/generate", _redact_url(raw_url))
             raw_url = "http://127.0.0.1:8001/generate"
         self.llm_url = raw_url
-        self.llm_api_key = (
-            llm_api_key
-            or os.getenv("UNIGURU_LLM_API_KEY")
-            or os.getenv("INFERENCE_GATEWAY_API_KEY")
-            or ""
-        ).strip()
-        self.llm_model = (llm_model or os.getenv("UNIGURU_LLM_MODEL") or "uniguru-qwen2.5-7b-edu").strip()
+        self.llm_api_key = resolved_llm.api_key
+        self.llm_model = resolved_llm.model
         self.registry = registry or get_tool_registry()
         self.verifier = verifier or IntelligenceVerifier()
         self.max_tokens = _safe_int_env("UNIGURU_MAX_NEW_TOKENS", 2048, 64, 8192)
