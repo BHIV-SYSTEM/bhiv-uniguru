@@ -30,6 +30,7 @@ class ResolvedLLMConfig:
     model: str
     api_key: str
     timeout_seconds: float
+    connect_timeout_seconds: float
     using_gateway: bool
     obsolete_url_overridden: bool = False
     obsolete_model_overridden: bool = False
@@ -131,12 +132,21 @@ def resolve_llm_endpoint_config(
         os.getenv("UNIGURU_LLM_TIMEOUT_SECONDS", "").strip()
         or os.getenv("UNIGURU_LLM_READ_TIMEOUT", "").strip()
     )
-    timeout_seconds = default_timeout_seconds
+    effective_default_timeout = 180.0 if using_gateway else default_timeout_seconds
+    timeout_seconds = effective_default_timeout
     if raw_timeout:
         try:
             timeout_seconds = max(1.0, min(300.0, float(raw_timeout)))
         except ValueError:
-            timeout_seconds = default_timeout_seconds
+            timeout_seconds = effective_default_timeout
+
+    raw_connect_timeout = os.getenv("UNIGURU_LLM_CONNECT_TIMEOUT", "").strip()
+    connect_timeout_seconds = 3.0
+    if raw_connect_timeout:
+        try:
+            connect_timeout_seconds = max(0.5, min(30.0, float(raw_connect_timeout)))
+        except ValueError:
+            connect_timeout_seconds = 3.0
 
     missing_gateway_credentials = using_gateway and not api_key
     if missing_gateway_credentials:
@@ -150,6 +160,7 @@ def resolve_llm_endpoint_config(
         model=resolved_model,
         api_key=api_key,
         timeout_seconds=timeout_seconds,
+        connect_timeout_seconds=connect_timeout_seconds,
         using_gateway=using_gateway,
         obsolete_url_overridden=obsolete_url_overridden,
         obsolete_model_overridden=obsolete_model_overridden,

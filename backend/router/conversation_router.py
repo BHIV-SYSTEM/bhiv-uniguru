@@ -231,6 +231,7 @@ class ConversationRouter:
         self._llm_url = resolved_llm.url
         self._llm_model = resolved_llm.model
         self._llm_timeout = resolved_llm.timeout_seconds
+        self._llm_connect_timeout = resolved_llm.connect_timeout_seconds
         self._llm_api_key = resolved_llm.api_key
         self._missing_gateway_credentials = resolved_llm.missing_gateway_credentials
         self._session_memory: OrderedDict[tuple[str, str], Dict[str, str]] = OrderedDict()
@@ -848,7 +849,7 @@ class ConversationRouter:
                 self._llm_url,
                 json=sanitized_payload,
                 headers=headers,
-                timeout=self._llm_timeout,
+                timeout=(self._llm_connect_timeout, self._llm_timeout),
                 proxies={"http": None, "https": None},
             )
             response.raise_for_status()

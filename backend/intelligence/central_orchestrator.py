@@ -917,7 +917,7 @@ class CentralOrchestrator:
             except requests.exceptions.Timeout as exc:
                 self._inc_metric("inference_timeouts")
                 logger.warning("LLM (%s) timed out at %s (%d/%d): %s", purpose, redacted_url, attempt, attempts, type(exc).__name__)
-                if attempt < attempts:
+                if isinstance(exc, requests.exceptions.ConnectTimeout) and attempt < attempts:
                     time.sleep(0.1 * attempt)
                     continue
                 self._inc_metric("qwen_failure")

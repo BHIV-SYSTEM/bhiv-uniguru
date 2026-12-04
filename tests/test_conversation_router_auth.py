@@ -221,3 +221,52 @@ def test_central_orchestrator_overrides_obsolete_ollama_in_production(monkeypatc
     assert orch.llm_url == "http://uniguru-inference-gateway:8001/v1/chat/completions"
     assert orch.llm_model == "uniguru-qwen2.5-7b-edu"
     assert orch.llm_api_key == "gw-orch-key"
+
+
+def test_gateway_default_timeout_and_connect_read_tuple(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("UNIGURU_LLM_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("UNIGURU_LLM_READ_TIMEOUT", raising=False)
+    monkeypatch.delenv("UNIGURU_LLM_CONNECT_TIMEOUT", raising=False)
+    monkeypatch.setenv("INFERENCE_GATEWAY_API_KEY", "gw-timeout-key")
+
+    router = ConversationRouter()
+    assert router._llm_connect_timeout == 3.0
+    assert router._llm_timeout == 180.0
+
+    mock_resp = mock.MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"choices": [{"message": {"content": "Roots are 1.5 and 1."}}]}
+
+    def slow_but_ok(*_args, **kwargs):
+        assert kwargs["timeout"] == (3.0, 180.0)
+        return mock_resp
+
+    with mock.patch("backend.router.conversation_router.requests.post", side_effect=slow_but_ok):
+        result = router._request_llm("Find roots of 2x^2 - 5x + 3 = 0", session_id="s-slow")
+
+    assert result["answer"] == "Roots are 1.5 and 1."
+    assert result["reason"] == "ROUTE_LLM policy applied via configured LLM endpoint."
+
+
+def test_orchestrator_does_not_retry_on_read_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.intelligence.central_orchestrator import CentralOrchestrator
+
+    monkeypatch.setenv("INFERENCE_GATEWAY_API_KEY", "gw-orch-timeout")
+    monkeypatch.setenv("UNIGURU_LLM_MAX_RETRIES", "2")
+    orch = CentralOrchestrator()
+
+    with mock.patch(
+        "backend.intelligence.central_orchestrator.requests.post",
+        side_effect=requests.exceptions.ReadTimeout("slow generation"),
+    ) as post_mock:
+        answer = orch._call_qwen([{"role": "user", "content": "Prime Minister of India"}], query="Prime Minister of India")
+
+    assert post_mock.call_count == 1
+    assert "offline or unavailable" in answer.lower()
+
+
+def test_frontend_chat_timeout_exceeds_backend_budget() -> None:
+    api_comm = (_PROJECT_ROOT / "frontend" / "src" / "helpers" / "api-communicator.tsx").read_text(encoding="utf-8")
+    assert "CHAT_REQUEST_TIMEOUT_MS" in api_comm
+    assert "185000" in api_comm
+    assert "{ timeout: CHAT_REQUEST_TIMEOUT_MS }" in api_comm

@@ -174,6 +174,12 @@ export interface ChatContextItem {
   timestamp: string;
 }
 
+const parsedChatTimeout = Number(import.meta.env.VITE_CHAT_TIMEOUT_MS);
+export const CHAT_REQUEST_TIMEOUT_MS =
+  Number.isFinite(parsedChatTimeout) && parsedChatTimeout >= 10000 && parsedChatTimeout <= 300000
+    ? parsedChatTimeout
+    : 185000;
+
 export const sendChatRequest = async (
   message: string,
   chatbotId: string,
@@ -193,7 +199,7 @@ export const sendChatRequest = async (
         context: context || [],
         generateAudio: generateAudio || false
       },
-      { timeout: 90000 }
+      { timeout: CHAT_REQUEST_TIMEOUT_MS }
     );
     return response.data; // Ensure this returns the necessary data for your component
   } catch (error) {
