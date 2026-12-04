@@ -368,3 +368,169 @@ def test_prepare_qwen_gguf_safeguards_and_dry_run(tmp_path):
     )
     assert plan["quantization"] == "Q4_K_M"
     assert len(plan["commands"]) == 3
+
+
+def test_gateway_timeout_budget_aligned_within_backend_read_timeout(monkeypatch):
+    monkeypatch.delenv("INFERENCE_GENERATION_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("INFERENCE_QUEUE_WAIT_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("INFERENCE_CONNECT_TIMEOUT_SECONDS", raising=False)
+    cfg = CpuInferenceConfig.from_env()
+    assert cfg.generation_timeout_seconds == 145.0
+    assert cfg.queue_wait_timeout_seconds == 25.0
+    assert cfg.connect_timeout_seconds == 3.0
+    assert cfg.queue_wait_timeout_seconds + cfg.connect_timeout_seconds + cfg.generation_timeout_seconds <= 180.0
+
+
+def test_gateway_timeout_and_upstream_error_classifications(tmp_path, caplog):
+    import logging
+    import httpx
+
+    cfg = _make_test_config(tmp_path)
+    ok_snap = ResourceSnapshot(
+        host_total_memory_bytes=64 * 1024**3,
+        host_available_memory_bytes=32 * 1024**3,
+        host_free_memory_bytes=10 * 1024**3,
+        swap_total_bytes=4 * 1024**3,
+        swap_free_bytes=3 * 1024**3,
+        swap_used_bytes=1 * 1024**3,
+        swap_used_ratio=0.25,
+        cgroup_version="v2",
+        cgroup_memory_limit_bytes=None,
+        cgroup_memory_usage_bytes=None,
+        effective_memory_limit_bytes=64 * 1024**3,
+        effective_available_memory_bytes=32 * 1024**3,
+        host_logical_cpus=4,
+        cgroup_cpu_quota_cores=None,
+        effective_cpu_cores=4.0,
+        process_rss_bytes=100 * 1024**2,
+        psi_memory_some_avg10=0.0,
+        psi_memory_full_avg10=0.0,
+        disk_total_bytes=200 * 1024**3,
+        disk_free_bytes=100 * 1024**3,
+        memory_pressure_critical=False,
+        pressure_reason="ok",
+    )
+    app = create_gateway_app(config=cfg, resource_probe_fn=lambda: ok_snap)
+    headers = {"Authorization": "Bearer gw-secret-token"}
+    payload = {"messages": [{"role": "user", "content": "What is the capital of Japan?"}], "max_tokens": 32}
+
+    with TestClient(app) as client:
+        # 1. Generation timeout -> HTTP 504 + timing log
+        async def _raise_read_timeout(*_args, **_kwargs):
+            raise httpx.ReadTimeout("upstream read timed out")
+
+        app.state.http_client.post = _raise_read_timeout  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING, logger="uniguru.inference.cpu_gateway"):
+            r504 = client.post("/v1/chat/completions", json=payload, headers=headers)
+        assert r504.status_code == 504
+        assert "timeout_category=generation_timeout" in caplog.text
+        assert "gw-secret-token" not in caplog.text
+
+        # 2. Upstream connection failure -> HTTP 502
+        async def _raise_connect_error(*_args, **_kwargs):
+            raise httpx.ConnectError("connection refused")
+
+        app.state.http_client.post = _raise_connect_error  # type: ignore[method-assign]
+        r502 = client.post("/v1/chat/completions", json=payload, headers=headers)
+        assert r502.status_code == 502
+        assert "timeout_category=upstream_connection_error" in caplog.text
+
+        # 3. Upstream HTTP 500 -> HTTP 502
+        async def _return_500(*_args, **_kwargs):
+            return httpx.Response(500, json={"error": "boom"})
+
+        app.state.http_client.post = _return_500  # type: ignore[method-assign]
+        r502_http = client.post("/v1/chat/completions", json=payload, headers=headers)
+        assert r502_http.status_code == 502
+        assert "timeout_category=upstream_http_error" in caplog.text
+
+        # 4. Queue wait timeout -> HTTP 503
+        async def _run_queue_timeout():
+            sched = app.state.scheduler
+            await sched.acquire()
+            try:
+                with pytest.raises(Exception) as exc_q:
+                    await sched.acquire()
+                assert exc_q.value.status_code == 503
+            finally:
+                await sched.release()
+
+        asyncio.run(_run_queue_timeout())
+
+
+def test_gateway_enforces_absolute_total_deadline_and_releases_slot(tmp_path):
+    from dataclasses import replace
+
+    base_cfg = _make_test_config(tmp_path)
+    tight_cfg = replace(
+        base_cfg,
+        queue_wait_timeout_seconds=0.05,
+        connect_timeout_seconds=0.05,
+        generation_timeout_seconds=0.08,
+    )
+    ok_snap = ResourceSnapshot(
+        host_total_memory_bytes=64 * 1024**3,
+        host_available_memory_bytes=32 * 1024**3,
+        host_free_memory_bytes=10 * 1024**3,
+        swap_total_bytes=4 * 1024**3,
+        swap_free_bytes=3 * 1024**3,
+        swap_used_bytes=1 * 1024**3,
+        swap_used_ratio=0.25,
+        cgroup_version="v2",
+        cgroup_memory_limit_bytes=None,
+        cgroup_memory_usage_bytes=None,
+        effective_memory_limit_bytes=64 * 1024**3,
+        effective_available_memory_bytes=32 * 1024**3,
+        host_logical_cpus=4,
+        cgroup_cpu_quota_cores=None,
+        effective_cpu_cores=4.0,
+        process_rss_bytes=100 * 1024**2,
+        psi_memory_some_avg10=0.0,
+        psi_memory_full_avg10=0.0,
+        disk_total_bytes=200 * 1024**3,
+        disk_free_bytes=100 * 1024**3,
+        memory_pressure_critical=False,
+        pressure_reason="ok",
+    )
+    app = create_gateway_app(config=tight_cfg, resource_probe_fn=lambda: ok_snap)
+    headers = {"Authorization": "Bearer gw-secret-token"}
+
+    with TestClient(app) as client:
+        # 1. Non-streaming slow call hits absolute deadline -> 504 and releases slot
+        async def _slow_post(*_args, **_kwargs):
+            await asyncio.sleep(0.35)
+            return None
+
+        app.state.http_client.post = _slow_post  # type: ignore[method-assign]
+        r504 = client.post(
+            "/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 16},
+            headers=headers,
+        )
+        assert r504.status_code == 504
+        assert app.state.scheduler.active_generations == 0
+
+        # 2. Streaming slow repeated chunks exceed absolute deadline -> stream timeout error & releases slot
+        class _SlowStreamCtx:
+            status_code = 200
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_exc):
+                return False
+
+            async def aiter_lines(self):
+                for idx in range(6):
+                    await asyncio.sleep(0.06)
+                    yield f'data: {{"choices": [{{"delta": {{"content": "tok{idx}"}}}}]}}'
+
+        app.state.http_client.stream = lambda *_a, **_kw: _SlowStreamCtx()  # type: ignore[method-assign]
+        r_stream = client.post(
+            "/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 16, "stream": True},
+            headers=headers,
+        )
+        assert r_stream.status_code == 200
+        assert "Inference generation timed out" in r_stream.text
+        assert app.state.scheduler.active_generations == 0

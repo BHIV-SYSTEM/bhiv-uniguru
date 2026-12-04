@@ -148,10 +148,10 @@ class CpuInferenceConfig:
             max_tokens=_strict_int(("MODEL_MAX_GENERATION_TOKENS", "LLAMA_MAX_TOKENS"), 1024, 64, 8192),
             queue_capacity=_strict_int(("MODEL_QUEUE_CAPACITY", "INFERENCE_QUEUE_CAPACITY"), 16, 1, 200),
             queue_wait_timeout_seconds=_strict_float(
-                ("INFERENCE_QUEUE_WAIT_TIMEOUT_SECONDS",), 30.0, 0.05, 300.0
+                ("INFERENCE_QUEUE_WAIT_TIMEOUT_SECONDS",), 25.0, 0.05, 300.0
             ),
             generation_timeout_seconds=_strict_float(
-                ("INFERENCE_GENERATION_TIMEOUT_SECONDS",), 120.0, 0.1, 600.0
+                ("INFERENCE_GENERATION_TIMEOUT_SECONDS",), 145.0, 0.1, 600.0
             ),
             connect_timeout_seconds=_strict_float(("INFERENCE_CONNECT_TIMEOUT_SECONDS",), 3.0, 0.1, 30.0),
             health_check_interval_seconds=_strict_int(

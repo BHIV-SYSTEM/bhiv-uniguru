@@ -515,23 +515,59 @@ def create_gateway_app(
             raise HTTPException(status_code=503, detail="Inference paused under memory pressure; please retry.")
 
         req_id = f"inf_{uuid.uuid4().hex[:10]}"
+        t_req = time.perf_counter()
         client: httpx.AsyncClient = request.app.state.http_client
         upstream_url = f"{cfg.llama_server_url}/v1/chat/completions"
         upstream_payload = _build_upstream_payload(body)
 
-        wait_sec = await scheduler.acquire()
+        logger.info("Inference request received id=%s model=%s stream=%s", req_id, upstream_payload["model"], body.stream)
+        try:
+            wait_sec = await scheduler.acquire()
+        except HTTPException as exc:
+            total_ms = (time.perf_counter() - t_req) * 1000.0
+            category = "queue_wait" if exc.status_code == 503 and "queue wait" in str(exc.detail).lower() else "queue_rejected"
+            logger.warning(
+                "Inference queue failed id=%s status=%d timeout_category=%s total_ms=%.1f",
+                req_id,
+                exc.status_code,
+                category,
+                total_ms,
+            )
+            raise
         t_gen = time.perf_counter()
+        total_budget_sec = cfg.queue_wait_timeout_seconds + cfg.connect_timeout_seconds + cfg.generation_timeout_seconds
+        deadline = t_req + total_budget_sec
+        logger.info("Inference queue acquired id=%s queue_wait_ms=%.1f", req_id, wait_sec * 1000.0)
 
         if body.stream:
             async def _stream_proxy() -> AsyncIterator[bytes]:
                 try:
-                    async with client.stream("POST", upstream_url, json=upstream_payload) as resp:
+                    stream_connect_timeout = max(0.01, deadline - time.perf_counter())
+                    async with client.stream(
+                        "POST",
+                        upstream_url,
+                        json=upstream_payload,
+                        timeout=httpx.Timeout(
+                            connect=min(cfg.connect_timeout_seconds, stream_connect_timeout),
+                            read=stream_connect_timeout,
+                            write=10.0,
+                            pool=5.0,
+                        ),
+                    ) as resp:
                         if resp.status_code >= 400:
                             scheduler.metrics["requests_failed"] += 1
                             err_chunk = json.dumps({"error": {"message": f"Upstream inference error ({resp.status_code})"}})
                             yield f"data: {err_chunk}\n\n".encode("utf-8")
                             return
-                        async for line in resp.aiter_lines():
+                        line_iter = resp.aiter_lines().__aiter__()
+                        while True:
+                            rem = deadline - time.perf_counter()
+                            if rem <= 0:
+                                raise asyncio.TimeoutError("Total request deadline exceeded during stream")
+                            try:
+                                line = await asyncio.wait_for(line_iter.__anext__(), timeout=rem)
+                            except StopAsyncIteration:
+                                break
                             if await request.is_disconnected():
                                 scheduler.metrics["client_cancellations"] += 1
                                 logger.info("Inference stream cancelled by client (%s)", req_id)
@@ -540,9 +576,15 @@ def create_gateway_app(
                                 continue
                             yield (line + "\n\n").encode("utf-8")
                         scheduler.metrics["requests_succeeded"] += 1
-                except httpx.TimeoutException:
+                except (asyncio.TimeoutError, httpx.TimeoutException):
                     scheduler.metrics["inference_timeouts"] += 1
                     scheduler.metrics["requests_failed"] += 1
+                    logger.warning(
+                        "Inference stream timed out id=%s timeout_category=stream_deadline queue_wait_ms=%.1f total_ms=%.1f",
+                        req_id,
+                        wait_sec * 1000.0,
+                        (time.perf_counter() - t_req) * 1000.0,
+                    )
                     err_chunk = json.dumps({"error": {"message": "Inference generation timed out"}})
                     yield f"data: {err_chunk}\n\n".encode("utf-8")
                 except Exception as exc:
@@ -565,29 +607,79 @@ def create_gateway_app(
         try:
             if await request.is_disconnected():
                 scheduler.metrics["client_cancellations"] += 1
+                total_ms = (time.perf_counter() - t_req) * 1000.0
+                logger.warning(
+                    "Inference client disconnected before upstream start id=%s status=499 queue_wait_ms=%.1f total_ms=%.1f",
+                    req_id,
+                    wait_sec * 1000.0,
+                    total_ms,
+                )
                 raise HTTPException(status_code=499, detail="Client disconnected before inference started.")
-            resp = await client.post(upstream_url, json=upstream_payload)
+            logger.info("Upstream inference started id=%s", req_id)
+            remaining_sec = deadline - time.perf_counter()
+            if remaining_sec <= 0:
+                raise asyncio.TimeoutError("Total request deadline exceeded before upstream call")
+            resp = await asyncio.wait_for(
+                client.post(upstream_url, json=upstream_payload),
+                timeout=remaining_sec,
+            )
             if resp.status_code >= 400:
                 scheduler.metrics["requests_failed"] += 1
+                gen_ms = (time.perf_counter() - t_gen) * 1000.0
+                total_ms = (time.perf_counter() - t_req) * 1000.0
+                logger.warning(
+                    "Upstream inference error id=%s status=502 upstream_status=%d timeout_category=upstream_http_error queue_wait_ms=%.1f gen_ms=%.1f total_ms=%.1f",
+                    req_id,
+                    resp.status_code,
+                    wait_sec * 1000.0,
+                    gen_ms,
+                    total_ms,
+                )
                 raise HTTPException(status_code=502, detail=f"Upstream inference returned HTTP {resp.status_code}.")
             data = resp.json()
             elapsed_ms = (time.perf_counter() - t_gen) * 1000.0
+            total_ms = (time.perf_counter() - t_req) * 1000.0
             scheduler.metrics["last_inference_latency_ms"] = round(elapsed_ms, 2)
             usage = data.get("usage") if isinstance(data, dict) else None
             if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), int) and elapsed_ms > 0:
                 scheduler.metrics["last_tokens_per_sec"] = round(usage["completion_tokens"] / (elapsed_ms / 1000.0), 2)
             scheduler.metrics["requests_succeeded"] += 1
-            logger.info("Inference completed id=%s queue_wait_ms=%.1f gen_ms=%.1f", req_id, wait_sec * 1000.0, elapsed_ms)
+            logger.info(
+                "Inference completed id=%s status=200 queue_wait_ms=%.1f gen_ms=%.1f total_ms=%.1f",
+                req_id,
+                wait_sec * 1000.0,
+                elapsed_ms,
+                total_ms,
+            )
             return data
         except HTTPException:
             raise
-        except httpx.TimeoutException as exc:
+        except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
             scheduler.metrics["inference_timeouts"] += 1
             scheduler.metrics["requests_failed"] += 1
+            gen_ms = (time.perf_counter() - t_gen) * 1000.0
+            total_ms = (time.perf_counter() - t_req) * 1000.0
+            logger.warning(
+                "Upstream inference timed out id=%s status=504 timeout_category=generation_timeout error_type=%s queue_wait_ms=%.1f gen_ms=%.1f total_ms=%.1f",
+                req_id,
+                type(exc).__name__,
+                wait_sec * 1000.0,
+                gen_ms,
+                total_ms,
+            )
             raise HTTPException(status_code=504, detail="Inference generation timed out.") from exc
         except Exception as exc:
             scheduler.metrics["requests_failed"] += 1
-            logger.warning("Inference request failed (%s): %s", req_id, type(exc).__name__)
+            gen_ms = (time.perf_counter() - t_gen) * 1000.0
+            total_ms = (time.perf_counter() - t_req) * 1000.0
+            logger.warning(
+                "Inference request failed id=%s status=502 timeout_category=upstream_connection_error error_type=%s queue_wait_ms=%.1f gen_ms=%.1f total_ms=%.1f",
+                req_id,
+                type(exc).__name__,
+                wait_sec * 1000.0,
+                gen_ms,
+                total_ms,
+            )
             raise HTTPException(status_code=502, detail="Upstream inference service unavailable.") from exc
         finally:
             await scheduler.release()
