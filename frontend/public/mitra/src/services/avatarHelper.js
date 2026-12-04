@@ -160,12 +160,11 @@ export function renderAvatarElement(avatarDataUrl, className = 'mitra-avatar-med
     video.draggable = false;
 
     // Trigger video playback immediately upon DOM mount & on load
-    video.addEventListener('loadeddata', () => {
-      video.play().catch(() => {});
-    });
-    setTimeout(() => {
-      video.play().catch(() => {});
-    }, 10);
+    const playIfMounted = () => {
+      if (video.isConnected) video.play().catch(() => {});
+    };
+    video.addEventListener('loadeddata', playIfMounted, { once: true });
+    setTimeout(playIfMounted, 10);
 
     return video;
   } else {

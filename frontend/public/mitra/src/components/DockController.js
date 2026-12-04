@@ -52,8 +52,8 @@ export class DockController {
     } else {
       this.shell.classList.add('floating');
       clearPositionStyles();
-      this.shell.style.bottom = '24px';
-      this.shell.style.right = '24px';
+      this.shell.style.bottom = 'var(--mitra-anchor-bottom, 24px)';
+      this.shell.style.right = 'var(--mitra-anchor-right, var(--mitra-floating-right, 24px))';
       this.shell.style.top = 'auto';
       this.shell.style.left = 'auto';
       this.shell.style.position = 'fixed';

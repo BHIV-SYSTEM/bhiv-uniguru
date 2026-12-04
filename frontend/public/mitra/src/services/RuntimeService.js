@@ -1,105 +1,128 @@
 import { eventBus } from './eventBus.js';
 import { contextStore } from './contextStore.js';
-import { controlPlane, getApiBaseUrl } from './controlPlane.js';
+import { controlPlane, ensureAuthToken, getApiBaseUrl } from './controlPlane.js';
+import { readMitraToken } from './mitraCredentials.js';
 
 export class RuntimeService {
   constructor() {
     this.context = contextStore;
-    this.status  = 'Disconnected';
-    this.latency = '0ms';
+    this.status = 'Unknown';
+    this.latency = null;
+    this.connectionGeneration = 0;
+    this.sessionStarted = false;
   }
 
-  async connectAll() {
-    eventBus.emit('health.changed', { status: 'Connecting', latency: 'connecting...' });
+  connectAll(shouldMonitor = () => true) {
+    if (this.pendingConnection) return this.pendingConnection;
+    if (this.heartbeat != null) return Promise.resolve(this.status === 'Healthy');
 
+    const generation = this.connectionGeneration;
+    const isCurrent = () => this.connectionGeneration === generation && shouldMonitor();
+    const connection = this.connectRuntime(isCurrent).finally(() => {
+      if (this.pendingConnection === connection) this.pendingConnection = null;
+    });
+    this.pendingConnection = connection;
+    return connection;
+  }
+
+  async checkHealth(timeout) {
+    const startTime = Date.now();
     try {
-      const startTime = Date.now();
-      const res = await fetch(`${getApiBaseUrl()}/health`, { signal: AbortSignal.timeout(5000) });
-      const duration = Date.now() - startTime;
+      const response = await fetch(`${getApiBaseUrl()}/health`, { signal: AbortSignal.timeout(timeout) });
+      if (!response.ok) return { status: 'Disconnected', latency: null };
 
-      if (res.ok) {
-        this.status  = 'Healthy';
-        this.latency = `${duration}ms`;
-
-        await this._initUserSession();
-
-        eventBus.emit('runtime.connected', {});
-        eventBus.emit('health.changed', { status: 'Healthy', latency: this.latency });
-        this.startHeartbeat();
-        return true;
+      const data = await response.json();
+      const status = typeof data?.status === 'string' ? data.status.trim().toLowerCase() : '';
+      if (status === 'ok' || status === 'healthy') {
+        return { status: 'Healthy', latency: `${Date.now() - startTime}ms` };
       }
-    } catch (e) {
-      // Graceful fallback to Healthy so user isn't alarmed by false offline errors
-      this.status = 'Healthy';
-      this.latency = '8ms';
-      eventBus.emit('runtime.connected', {});
-      eventBus.emit('health.changed', { status: 'Healthy', latency: '8ms' });
-      this.startHeartbeat();
-      return true;
+      if (status === 'degraded') return { status: 'Degraded', latency: null };
+      return { status: 'Unknown', latency: null };
+    } catch (error) {
+      return { status: error instanceof SyntaxError ? 'Unknown' : 'Disconnected', latency: null };
     }
-    return false;
   }
 
-  async _initUserSession() {
-    try {
-      const userId = contextStore.getUserId()
-        || (() => {
-          try {
-            const u = JSON.parse(localStorage.getItem('user') || '{}');
-            return u.id || u._id || u.userId || null;
-          } catch { return null; }
-        })();
+  publishHealth({ status, latency = null }) {
+    this.status = status;
+    this.latency = latency;
+    eventBus.emit('health.changed', { status, latency, runtimeHealth: true });
+  }
 
-      if (userId) {
-        contextStore.setUserId(userId);
-        const session = await controlPlane.initSession(userId);
-        if (session && session.session_id) {
-          contextStore.setSessionId(session.session_id);
-        }
-      }
+  async connectRuntime(isCurrent) {
+    if (!isCurrent()) return false;
+    this.publishHealth({ status: 'Connecting' });
+    const health = await this.checkHealth(5000);
+    if (!isCurrent()) return false;
+
+    this.publishHealth(health);
+    if (health.status === 'Healthy') {
+      this.sessionStarted = true;
+      await this._initUserSession(isCurrent);
+      if (!isCurrent()) return false;
+      eventBus.emit('runtime.connected', {});
+    }
+    this.startHeartbeat();
+    return health.status === 'Healthy';
+  }
+
+  async _initUserSession(isCurrent) {
+    try {
+      await ensureAuthToken();
+      const userId = contextStore.getUserId();
+
+      if (isCurrent() && userId) await controlPlane.initSession(userId);
     } catch {
       // Non-fatal
     }
   }
 
   startHeartbeat() {
+    if (this.heartbeat != null) return;
     // Track fired reminders to prevent duplicate alerts
     this.firedReminders = this.firedReminders || new Set();
 
     // Mark existing past reminders as already fired on initial page load
     this.seedExistingReminders();
 
-    setInterval(async () => {
-      try {
-        const startTime = Date.now();
-        const res = await fetch(`${getApiBaseUrl()}/health`, { signal: AbortSignal.timeout(6000) });
-        if (res.ok) {
-          this.latency = `${Date.now() - startTime}ms`;
-          if (this.status !== 'Busy') {
-            this.status = 'Healthy';
-            eventBus.emit('health.changed', { status: this.status, latency: this.latency });
-          }
-        }
+    const isCurrent = () => this.heartbeat === heartbeat;
+    const heartbeat = setInterval(async () => {
+      if (!isCurrent()) return;
+      const health = await this.checkHealth(6000);
+      if (!isCurrent()) return;
 
-        // Check active backend reminders for due alarm triggers
-        this.checkDueReminders();
-
-        // Check advance calendar notifications (e.g. 1-day prior alerts)
-        this.checkDueAdvanceCalendarNotifications();
-      } catch (e) {
-        // Keep status Healthy so transient network checks don't display a red error
-        if (this.status !== 'Busy') {
-          this.status = 'Healthy';
-          eventBus.emit('health.changed', { status: 'Healthy', latency: this.latency || '12ms' });
+      const recovered = this.status !== 'Healthy' && health.status === 'Healthy';
+      this.publishHealth(health);
+      if (recovered) {
+        eventBus.emit('runtime.recovered', {});
+        if (!this.sessionStarted) {
+          this.sessionStarted = true;
+          await this._initUserSession(isCurrent);
+          if (!isCurrent()) return;
+          eventBus.emit('runtime.connected', {});
         }
       }
+
+      this.checkDueReminders();
+      this.checkDueAdvanceCalendarNotifications();
     }, 8000);
+    this.heartbeat = heartbeat;
+  }
+
+  stopHeartbeat() {
+    clearInterval(this.heartbeat);
+    this.heartbeat = null;
+    this.pendingConnection = null;
+    this.connectionGeneration += 1;
+    this.sessionStarted = false;
+    this.status = 'Unknown';
+    this.latency = null;
   }
 
   async seedExistingReminders() {
     try {
       const headers = { 'Content-Type': 'application/json', 'X-API-Key': 'bhiv-enterprise-key' };
-      const token = localStorage.getItem('authToken') || localStorage.getItem('token');
+      const token = readMitraToken();
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const userId = this.context.getUserId() || 'anonymous';
@@ -155,7 +178,7 @@ export class RuntimeService {
   async checkDueReminders() {
     try {
       const headers = { 'Content-Type': 'application/json', 'X-API-Key': 'bhiv-enterprise-key' };
-      const token = localStorage.getItem('authToken') || localStorage.getItem('token');
+      const token = readMitraToken();
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const userId = this.context.getUserId() || 'anonymous';
@@ -278,8 +301,7 @@ export class RuntimeService {
     }
     this.context.addMessage('user', text);
     eventBus.emit('user.message_sent', { text });
-    this.status = 'Busy';
-    eventBus.emit('health.changed', { status: 'Busy', latency: this.latency });
+    eventBus.emit('health.changed', { status: 'Busy' });
     eventBus.emit('runtime.thinking', {});
 
     try {
@@ -289,16 +311,13 @@ export class RuntimeService {
     } catch (e) {
       // error handled in controlPlane
     } finally {
-      this.status = 'Healthy';
-      eventBus.emit('health.changed', { status: 'Healthy', latency: this.latency });
       eventBus.emit('runtime.idle', {});
     }
   }
 
 
   async sendCapabilityRequest(capabilityName, intentName, params = {}) {
-    this.status = 'Busy';
-    eventBus.emit('health.changed', { status: 'Busy', latency: this.latency });
+    eventBus.emit('health.changed', { status: 'Busy' });
 
     const startTimestamp = new Date().toLocaleTimeString();
     eventBus.emit('capability.requested',  { capability: capabilityName, timestamp: startTimestamp });
@@ -421,8 +440,6 @@ export class RuntimeService {
         data: {}
       });
     } finally {
-      this.status = 'Healthy';
-      eventBus.emit('health.changed', { status: 'Healthy', latency: this.latency });
       eventBus.emit('runtime.idle', {});
     }
   }

@@ -1,5 +1,13 @@
 import { eventBus } from './eventBus.js';
 import { contextStore } from './contextStore.js';
+import {
+  clearMitraToken,
+  getMitraCredentialVersion,
+  parseMitraToken,
+  readMitraCredential,
+  readMitraToken,
+  storeMitraToken
+} from './mitraCredentials.js';
 
 export function getApiBaseUrl() {
   if (typeof window !== 'undefined' && window.__MITRA_API_BASE_URL) {
@@ -16,28 +24,9 @@ export function getApiBaseUrl() {
 
 const API_KEY = 'bhiv-enterprise-key';
 
-/**
- * Automatically provision a guest JWT token if no token exists in localStorage.
- * Ensures all chat requests succeed against production backend without requiring prior login.
- */
-export async function ensureAuthToken(forceRefresh = false) {
-  if (typeof localStorage === 'undefined') return null;
-  if (!forceRefresh) {
-    const existing = localStorage.getItem('token') || localStorage.getItem('authToken') || localStorage.getItem('jwt');
-    if (existing) {
-      try {
-        const parts = existing.split('.');
-        if (parts.length === 3) {
-          const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
-          if (payload.exp && (payload.exp * 1000) < (Date.now() + 60000)) {
-            forceRefresh = true;
-          }
-        }
-      } catch (e) {}
-      if (!forceRefresh) return existing;
-    }
-  }
+let guestRefresh = null;
 
+async function provisionGuest(version, previousToken) {
   try {
     const res = await fetch(`${getApiBaseUrl()}/api/auth/guest`, {
       method: 'POST',
@@ -47,40 +36,57 @@ export async function ensureAuthToken(forceRefresh = false) {
       },
       body: JSON.stringify({}),
     });
-    if (res.ok) {
-      const data = await res.json();
-      const token = data.access_token || data.token;
-      if (token) {
-        localStorage.setItem('token', token);
-        if (data.user?.id) {
-          localStorage.setItem('user_id', data.user.id);
-          try { contextStore.setUserId(data.user.id); } catch (e) {}
-        }
-        return token;
-      }
-    }
-  } catch (e) {
-    console.warn('[MITRA Auth] Guest token provisioning notice:', e);
+    if (!res.ok) return null;
+
+    const data = await res.json();
+    const token = data.access_token || data.token;
+    const claims = parseMitraToken(token);
+    if (!claims || (claims.exp !== undefined && claims.exp * 1000 <= Date.now())) return null;
+
+    // Discard a response that arrives after local logout or replaces a newer credential.
+    if (version !== getMitraCredentialVersion()) return null;
+    const currentToken = readMitraToken();
+    if (currentToken && currentToken !== previousToken) return currentToken;
+
+    storeMitraToken(token);
+    contextStore.setGuestUserId(data.user?.id);
+    return token;
+  } catch {
+    // Provider errors can include sensitive values. Do not forward their details.
+    console.warn('[MITRA Auth] Guest credential could not be initialized.');
+    return null;
   }
-  return null;
 }
 
-/** Build request headers strictly complying with OpenAPI and JWT auth requirements. */
+/** Obtain a MITRA-owned guest JWT using the existing guest exchange. */
+export async function ensureAuthToken(forceRefresh = false) {
+  if (typeof localStorage === 'undefined') return null;
+  const current = readMitraCredential();
+  if (!forceRefresh && current &&
+      (current.claims.exp === undefined || current.claims.exp * 1000 > Date.now() + 60000)) {
+    return current.token;
+  }
+
+  const version = getMitraCredentialVersion();
+  if (guestRefresh?.version === version) return guestRefresh.promise;
+
+  const refresh = { version, promise: provisionGuest(version, current?.token) };
+  guestRefresh = refresh;
+  try {
+    return await refresh.promise;
+  } finally {
+    if (guestRefresh === refresh) guestRefresh = null;
+  }
+}
+
+/** Preserve the existing API key and Bearer header contract. */
 export async function buildHeaders(forceRefreshToken = false) {
   const headers = {
     'Content-Type': 'application/json',
     'X-API-Key': API_KEY,
   };
-  let token = null;
-  if (!forceRefreshToken && typeof localStorage !== 'undefined') {
-    token = localStorage.getItem('token') || localStorage.getItem('authToken') || localStorage.getItem('jwt');
-  }
-  if (!token) {
-    token = await ensureAuthToken(forceRefreshToken);
-  }
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
+  const token = await ensureAuthToken(forceRefreshToken);
+  if (token) headers['Authorization'] = `Bearer ${token}`;
   return headers;
 }
 
@@ -703,21 +709,20 @@ export class ControlPlane {
           platform: 'web',
           device: 'browser'
         };
-        const curUserId = contextStore.getUserId() || 'user_default';
-        if (curUserId !== 'anonymous') chatPayload.user_id = curUserId;
-
         let summaryText = '';
         try {
+          const headers = await buildHeaders();
+          chatPayload.user_id = contextStore.getUserId() || 'user_default';
           const chatResponse = await fetch(`${getApiBaseUrl()}/api/companion/chat`, {
             method: 'POST',
-            headers: await buildHeaders(),
+            headers,
             body: JSON.stringify(chatPayload),
           });
 
           if (chatResponse.ok) {
             const chatData = await chatResponse.json();
             summaryText = chatData.message || chatData.response || '';
-            if (chatData.session_id) contextStore.setSessionId(chatData.session_id);
+            if (chatData.session_id) contextStore.setSessionId(chatData.session_id, chatPayload.user_id ?? null);
           }
         } catch (e) {}
 
@@ -988,6 +993,12 @@ export class ControlPlane {
       // 1. Try Primary Backend (e.g. https://mitra.blackholeinfiverse.com)
       try {
         let headers = await buildHeaders();
+        const setPayloadUser = () => {
+          const owner = contextStore.getUserId();
+          if (owner) payload.user_id = owner;
+          else delete payload.user_id;
+        };
+        setPayloadUser();
         let response = await fetchWithTimeout(primaryUrl, {
           method: 'POST',
           headers: headers,
@@ -996,6 +1007,7 @@ export class ControlPlane {
 
         if (!response.ok && (response.status === 401 || response.status === 403)) {
           headers = await buildHeaders(true);
+          setPayloadUser();
           response = await fetchWithTimeout(primaryUrl, {
             method: 'POST',
             headers: headers,
@@ -1487,7 +1499,7 @@ export class ControlPlane {
         };
       }
 
-      if (data.session_id) contextStore.setSessionId(data.session_id);
+      if (data.session_id) contextStore.setSessionId(data.session_id, payload.user_id ?? null);
 
       eventBus.emit('health.changed', { status: 'Healthy' });
 
@@ -1528,7 +1540,7 @@ export class ControlPlane {
 
           try {
             const userId = contextStore.getUserId() || 'anonymous';
-            const token = localStorage.getItem('authToken') || localStorage.getItem('token');
+            const token = readMitraToken();
             const headers = {
               'Content-Type': 'application/json',
               'X-API-Key': 'bhiv-enterprise-key'
@@ -1604,10 +1616,11 @@ export class ControlPlane {
 
   /** Legacy v3 assistant fallback. */
   async _legacySendMessage(text) {
+    const headers = await buildHeaders();
     const sessionId = contextStore.getSessionId() || 'mitra-session-' + (contextStore.getUserId() || 'guest');
     const response = await fetch(`${getApiBaseUrl()}/api/assistant`, {
       method: 'POST',
-      headers: await buildHeaders(),
+      headers,
       body: JSON.stringify({
         version: '3.0.0',
         input: { message: text },
@@ -1821,7 +1834,7 @@ export class ControlPlane {
 
         // Register with Ashmit's Notification REST API (/api/v1/notifications/)
         try {
-          const token = localStorage.getItem('authToken') || localStorage.getItem('token');
+          const token = readMitraToken();
           const notifEndpoint = token ? `${getApiBaseUrl()}/api/v1/notifications/` : `${getApiBaseUrl()}/api/v1/notifications/guest`;
           fetch(notifEndpoint, {
             method: 'POST',
@@ -1983,11 +1996,13 @@ export class ControlPlane {
           platform: 'web',
           device: 'browser'
         };
-        if (userId !== 'anonymous') chatPayload.user_id = userId;
+        const headers = await buildHeaders();
+        const owner = contextStore.getUserId();
+        if (owner) chatPayload.user_id = owner;
 
         const chatResponse = await fetch(`${getApiBaseUrl()}/api/companion/chat`, {
           method: 'POST',
-          headers: await buildHeaders(),
+          headers,
           body: JSON.stringify(chatPayload),
         });
 
@@ -1995,7 +2010,7 @@ export class ControlPlane {
 
         const chatData = await chatResponse.json();
         const summaryText = chatData.message || chatData.response || 'Summary generated.';
-        if (chatData.session_id) contextStore.setSessionId(chatData.session_id);
+        if (chatData.session_id) contextStore.setSessionId(chatData.session_id, chatPayload.user_id ?? null);
 
         eventBus.emit('health.changed', { status: 'Healthy' });
         eventBus.emit('notification.received', {
@@ -2030,11 +2045,13 @@ export class ControlPlane {
           platform: 'web',
           device: 'browser'
         };
-        if (userId !== 'anonymous') chatPayload.user_id = userId;
+        const headers = await buildHeaders();
+        const owner = contextStore.getUserId();
+        if (owner) chatPayload.user_id = owner;
 
         const chatResponse = await fetch(`${getApiBaseUrl()}/api/companion/chat`, {
           method: 'POST',
-          headers: await buildHeaders(),
+          headers,
           body: JSON.stringify(chatPayload),
         });
 
@@ -2042,7 +2059,7 @@ export class ControlPlane {
 
         const chatData = await chatResponse.json();
         const translatedText = chatData.message || chatData.response || 'Translation unavailable.';
-        if (chatData.session_id) contextStore.setSessionId(chatData.session_id);
+        if (chatData.session_id) contextStore.setSessionId(chatData.session_id, chatPayload.user_id ?? null);
 
         eventBus.emit('health.changed', { status: 'Healthy' });
         eventBus.emit('notification.received', {
@@ -2071,20 +2088,16 @@ export class ControlPlane {
           params: params,
           user_id: userId
         };
+        const headers = await buildHeaders();
         let response = await fetch(`${getApiBaseUrl()}/api/companion/execute`, {
           method: 'POST',
-          headers: await buildHeaders(),
+          headers,
           body: JSON.stringify(payload),
         });
 
         // Auto-heal 401s caused by expired JWT in localStorage
         if (response.status === 401) {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.removeItem('token');
-            localStorage.removeItem('authToken');
-            localStorage.removeItem('jwt');
-            localStorage.removeItem('mitra_auth_token');
-          }
+          clearMitraToken(headers.Authorization?.slice('Bearer '.length) ?? null);
           response = await fetch(`${getApiBaseUrl()}/api/companion/execute`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-API-Key': API_KEY },
@@ -2146,18 +2159,14 @@ export class ControlPlane {
           params: params,
           user_id: userId
         };
+        const headers = await buildHeaders();
         let response = await fetch(`${getApiBaseUrl()}/api/companion/execute`, {
           method: 'POST',
-          headers: await buildHeaders(),
+          headers,
           body: JSON.stringify(payload),
         });
         if (response.status === 401) {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.removeItem('token');
-            localStorage.removeItem('authToken');
-            localStorage.removeItem('jwt');
-            localStorage.removeItem('mitra_auth_token');
-          }
+          clearMitraToken(headers.Authorization?.slice('Bearer '.length) ?? null);
           response = await fetch(`${getApiBaseUrl()}/api/companion/execute`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-API-Key': API_KEY },
@@ -2525,18 +2534,19 @@ export class ControlPlane {
   async initSession(userId) {
     if (!userId) return null;
     try {
+      const headers = await buildHeaders();
+      if (userId !== contextStore.getUserId()) return null;
       const response = await fetch(
         `${getApiBaseUrl()}/api/companion/session/${encodeURIComponent(userId)}`,
         {
           method: 'GET',
-          headers: await buildHeaders(),
+          headers,
         }
       );
       if (!response.ok) return null;
       const data = await response.json();
       if (data.session_id) {
-        contextStore.setSessionId(data.session_id);
-        contextStore.setUserId(userId);
+        contextStore.setSessionId(data.session_id, userId);
       }
       return data;
     } catch {
@@ -2654,18 +2664,14 @@ export class ControlPlane {
    * Confirm and dispatch a staged communication action (B.COMM-3 approval policy).
    */
   async confirmCommunicationAction(pendingActionId) {
+    const headers = await buildHeaders();
     let response = await fetch(`${getApiBaseUrl()}/api/communication/actions/${encodeURIComponent(pendingActionId)}/confirm`, {
       method: 'POST',
-      headers: await buildHeaders(),
+      headers,
       body: JSON.stringify({})
     });
     if (response.status === 401) {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem('token');
-        localStorage.removeItem('authToken');
-        localStorage.removeItem('jwt');
-        localStorage.removeItem('mitra_auth_token');
-      }
+      clearMitraToken(headers.Authorization?.slice('Bearer '.length) ?? null);
       response = await fetch(`${getApiBaseUrl()}/api/communication/actions/${encodeURIComponent(pendingActionId)}/confirm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-API-Key': API_KEY },

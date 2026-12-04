@@ -1,3 +1,4 @@
+import { readMitraToken } from '../services/mitraCredentials.js';
 import { contextStore } from '../services/contextStore.js';
 import { getApiBaseUrl } from '../services/controlPlane.js';
 
@@ -6,7 +7,8 @@ import { getApiBaseUrl } from '../services/controlPlane.js';
  * Matches the reference MITRA topbar notification drawer design & contract.
  */
 export class NotificationDrawer {
-  constructor(eventBus) {
+  constructor(eventBus, lifecycle) {
+    this.lifecycle = lifecycle;
     this.eventBus = eventBus;
     this.element = document.createElement('div');
     this.element.className = 'mitra-notif-drawer-overlay';
@@ -79,7 +81,7 @@ export class NotificationDrawer {
       this.eventBus.on('notification.received', handleIncomingNotif);
     }
     if (typeof window !== 'undefined') {
-      window.addEventListener('mitra:notification', (e) => handleIncomingNotif(e.detail || {}));
+      window.addEventListener('mitra:notification', (e) => handleIncomingNotif(e.detail || {}), { signal: lifecycle?.signal });
     }
   }
 
@@ -118,13 +120,14 @@ export class NotificationDrawer {
         this.renderList();
         return;
       }
-      const token = localStorage.getItem('authToken') || localStorage.getItem('token');
+      const token = readMitraToken();
       const headers = { 'X-API-Key': 'bhiv-enterprise-key' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch(`${getApiBaseUrl()}/api/v1/notifications/${encodeURIComponent(userId)}`, { headers });
       if (res.ok) {
         const data = await res.json();
+        if (this.lifecycle?.signal.aborted) return;
         const apiNotifs = (data.notifications || []).map(n => ({
           id: n.id || ('n_' + Math.random().toString(36).substr(2, 6)),
           title: n.title || 'Notification',
@@ -140,7 +143,7 @@ export class NotificationDrawer {
         this.renderList();
       }
     } catch (e) {
-      this.renderList();
+      if (!this.lifecycle?.signal.aborted) this.renderList();
     }
   }
 
@@ -155,7 +158,7 @@ export class NotificationDrawer {
     this.renderList();
 
     try {
-      const token = localStorage.getItem('authToken') || localStorage.getItem('token');
+      const token = readMitraToken();
       const headers = { 'Content-Type': 'application/json', 'X-API-Key': 'bhiv-enterprise-key' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 

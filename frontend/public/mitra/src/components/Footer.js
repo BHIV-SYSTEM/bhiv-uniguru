@@ -1,5 +1,6 @@
 export class Footer {
-  constructor(onSend, onOpenCapabilities, onVoiceClick) {
+  constructor(onSend, onOpenCapabilities, lifecycle) {
+    const { signal } = lifecycle;
     this.element = document.createElement('div');
     this.element.className = 'mitra-footer-container';
     this.element.style.display = 'flex';
@@ -19,35 +20,35 @@ export class Footer {
             <span style="font-size:9px; color:#00e676;">Ready for OCR / Image Analysis</span>
           </div>
         </div>
-        <button id="btn-remove-img" style="background:rgba(255,59,48,0.2); border:1px solid rgba(255,59,48,0.4); color:#ff453a; width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; cursor:pointer; font-size:12px;">✕</button>
+        <button id="btn-remove-img" type="button" aria-label="Remove attached image" style="background:rgba(255,59,48,0.2); border:1px solid rgba(255,59,48,0.4); color:#ff453a; width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; cursor:pointer; font-size:12px;">✕</button>
       </div>
 
       <!-- Footer Action Input Bar -->
-      <div class="mitra-input-area" style="display:flex; align-items:center; gap:8px; padding:12px 16px;">
-        <button class="mitra-btn" id="btn-open-launcher" title="Capabilities">
+      <div class="mitra-input-area">
+        <button class="mitra-btn" id="btn-open-launcher" type="button" aria-label="Capabilities" title="Capabilities">
           <svg viewBox="0 0 24 24"><path d="M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z"/></svg>
         </button>
 
         <!-- Image Attachment Button 📎 -->
-        <button class="mitra-btn" id="btn-attach-image" title="Attach Image (PNG, JPG, WEBP)">
+        <button class="mitra-btn" id="btn-attach-image" type="button" aria-label="Attach image" title="Attach Image (PNG, JPG, WEBP)">
           <svg viewBox="0 0 24 24"><path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z"/></svg>
         </button>
         <input type="file" id="file-input-image" accept="image/png,image/jpeg,image/webp" style="display:none;" />
 
         <!-- Microphone STT Button 🎙️ -->
-        <button class="mitra-btn" id="btn-mic" title="Voice Input (Click to speak)">
+        <button class="mitra-btn" id="btn-mic" type="button" aria-label="Voice input" title="Voice Input (Click to speak)">
           <svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.49 6-3.31 6-6.72h-1.7z"/></svg>
         </button>
 
-        <input type="text" class="mitra-input" id="chat-input" placeholder="Message MITRA or attach an image..." />
+        <input type="text" class="mitra-input" id="chat-input" aria-label="Message MITRA" placeholder="Message MITRA…" />
         
-        <button class="mitra-send" id="btn-send">
+        <button class="mitra-send" id="btn-send" type="button" aria-label="Send message" aria-disabled="true">
           <svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
         </button>
       </div>
 
       <!-- Legal Links Bar -->
-      <div style="display:flex; justify-content:center; align-items:center; gap:8px; padding:3px 16px 7px; font-size:10px; color:rgba(255,255,255,0.4); border-top:1px solid rgba(255,255,255,0.04);">
+      <div class="mitra-legal">
         <span>MITRA AI</span>
         <span>·</span>
         <a href="/terms.html" target="_blank" rel="noopener noreferrer" style="color:#a29bfe; text-decoration:none;">Terms of Service</a>
@@ -67,11 +68,17 @@ export class Footer {
     const previewName = this.element.querySelector('#img-preview-name');
     const btnRemoveImg = this.element.querySelector('#btn-remove-img');
 
+    const updateSendAvailability = () => {
+      btnSend.setAttribute('aria-disabled', String(!input.value.trim() && !this.attachedImageBase64));
+    };
+    input.addEventListener('input', updateSendAvailability);
+
     const clearAttachedImage = () => {
       this.attachedImageBase64 = null;
       this.attachedFileName = null;
       fileInput.value = '';
       previewBar.style.display = 'none';
+      updateSendAvailability();
     };
 
     btnRemoveImg.addEventListener('click', clearAttachedImage);
@@ -100,11 +107,13 @@ export class Footer {
 
       const reader = new FileReader();
       reader.onload = (event) => {
+        if (signal.aborted) return;
         this.attachedImageBase64 = event.target.result;
         this.attachedFileName = file.name;
         previewThumb.src = this.attachedImageBase64;
         previewName.textContent = file.name;
         previewBar.style.display = 'flex';
+        updateSendAvailability();
       };
       reader.readAsDataURL(file);
     });
@@ -158,6 +167,11 @@ export class Footer {
     // Real-time Speech Recognition Integration
     let isListening = false;
     let activeRecognition = null;
+    lifecycle.add(() => {
+      if (activeRecognition) {
+        try { activeRecognition.abort(); } catch { /* Already stopped */ }
+      }
+    });
 
     const stopListening = () => {
       isListening = false;
@@ -192,6 +206,7 @@ export class Footer {
       rec.lang = 'en-IN';
 
       rec.onstart = () => {
+        if (signal.aborted) return;
         isListening = true;
         btnMic.style.color = '#00e676';
         btnMic.style.background = 'rgba(0, 230, 118, 0.25)';
@@ -200,16 +215,19 @@ export class Footer {
       };
 
       rec.onresult = (event) => {
+        if (signal.aborted) return;
         let transcript = '';
         for (let i = 0; i < event.results.length; i++) {
           transcript += event.results[i][0].transcript;
         }
         if (transcript.trim()) {
           input.value = transcript.trim();
+          updateSendAvailability();
         }
       };
 
       rec.onerror = (err) => {
+        if (signal.aborted) return;
         isListening = false;
         btnMic.style.color = '';
         btnMic.style.background = '';
@@ -225,7 +243,7 @@ export class Footer {
         } else {
           input.placeholder = 'Message MITRA or attach an image...';
         }
-        setTimeout(() => {
+        lifecycle.timeout(() => {
           if (!isListening) {
             input.placeholder = 'Message MITRA or attach an image...';
           }
@@ -233,11 +251,12 @@ export class Footer {
       };
 
       rec.onend = () => {
+        if (signal.aborted) return;
         isListening = false;
         btnMic.style.color = '';
         btnMic.style.background = '';
         btnMic.style.boxShadow = '';
-        setTimeout(() => {
+        lifecycle.timeout(() => {
           if (!isListening && input.placeholder.includes('Listening')) {
             input.placeholder = 'Message MITRA or attach an image...';
           }

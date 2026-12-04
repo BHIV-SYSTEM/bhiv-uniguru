@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { faRightToBracket } from "@fortawesome/free-solid-svg-icons";
 import toast from "react-hot-toast";
 import AuthCard from "./AuthCard";
 import AuthInput from "./AuthInput";
@@ -68,17 +69,17 @@ const Loginbox: React.FC<LoginboxProps> = ({ onLoginSuccess }) => {
   };
 
   return (
-    <AuthCard title="Welcome Back">
+    <AuthCard title="Welcome Back" subtitle="Log in to return to your learning space." icon={faRightToBracket}>
       <form onSubmit={handleSubmit}>
         <AuthInput
           type="email"
           name="email"
-          placeholder="Email or Phone"
+          placeholder="Email"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           required
           autoComplete="email"
-          label="Username"
+          label="Email"
           error={error}
         />
 
@@ -93,6 +94,10 @@ const Loginbox: React.FC<LoginboxProps> = ({ onLoginSuccess }) => {
           label="Password"
         />
 
+        <div className="auth-field-link">
+          <Link to="/forgot-password" className="auth-link">Forgot your password?</Link>
+        </div>
+
         <AuthButton
           type="submit"
           loading={isLoading}
@@ -102,15 +107,8 @@ const Loginbox: React.FC<LoginboxProps> = ({ onLoginSuccess }) => {
           {isLoading ? "Logging in..." : "Log In"}
         </AuthButton>
 
-        {/* Divider */}
-        <div className="flex items-center my-4 sm:my-6">
-          <div className="flex-1 border-t border-gray-600"></div>
-          <span className="px-3 sm:px-4 text-gray-400 text-xs sm:text-sm">or</span>
-          <div className="flex-1 border-t border-gray-600"></div>
-        </div>
-
-        {/* Google OAuth Button */}
-        <div className="relative">
+        <div className="auth-alternative">
+          <div className="auth-divider"><span>or</span></div>
           <GoogleOAuthProduction
             onSuccess={handleGoogleSuccess}
             onError={handleGoogleError}

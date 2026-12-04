@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId, useLayoutEffect, useRef } from 'react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faTrash, faTimes } from '@fortawesome/free-solid-svg-icons';
 
@@ -7,11 +7,13 @@ interface ConfirmationModalProps {
   onClose: () => void;
   onConfirm: () => void;
   title: string;
-  message: string;
+  message: React.ReactNode;
   confirmText?: string;
   cancelText?: string;
   type?: 'danger' | 'warning' | 'info';
   icon?: any;
+  closeOnBackdrop?: boolean;
+  showCloseButton?: boolean;
 }
 
 const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
@@ -23,8 +25,29 @@ const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   confirmText = 'Delete',
   cancelText = 'Cancel',
   type = 'danger',
-  icon = faTrash
+  icon = faTrash,
+  closeOnBackdrop = true,
+  showCloseButton = true
 }) => {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  const messageId = useId();
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!isOpen || !dialog) return;
+
+    const opener = document.activeElement;
+    dialog.showModal();
+    cancelRef.current?.focus();
+
+    return () => {
+      dialog.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const getTypeStyles = () => {
@@ -32,26 +55,22 @@ const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
       case 'danger':
         return {
           iconColor: 'text-red-400',
-          confirmButton: 'bg-red-600 hover:bg-red-700 focus:ring-red-500',
-          borderColor: 'border-red-500/20'
+          confirmButton: 'ui-button--danger'
         };
       case 'warning':
         return {
           iconColor: 'text-yellow-400',
-          confirmButton: 'bg-yellow-600 hover:bg-yellow-700 focus:ring-yellow-500',
-          borderColor: 'border-yellow-500/20'
+          confirmButton: 'ui-button--warning'
         };
       case 'info':
         return {
           iconColor: 'text-blue-400',
-          confirmButton: 'bg-blue-600 hover:bg-blue-700 focus:ring-blue-500',
-          borderColor: 'border-blue-500/20'
+          confirmButton: 'ui-button--primary'
         };
       default:
         return {
           iconColor: 'text-red-400',
-          confirmButton: 'bg-red-600 hover:bg-red-700 focus:ring-red-500',
-          borderColor: 'border-red-500/20'
+          confirmButton: 'ui-button--danger'
         };
     }
   };
@@ -59,34 +78,42 @@ const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   const styles = getTypeStyles();
 
   const handleBackdropClick = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) {
+    if (closeOnBackdrop && e.target === e.currentTarget) {
       onClose();
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      aria-describedby={messageId}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      className="fixed inset-0 h-full max-h-none w-full max-w-none overflow-y-auto bg-transparent p-4 text-white backdrop:bg-black/50 backdrop:backdrop-blur-sm open:flex"
       onClick={handleBackdropClick}
     >
       <div 
-        className={`relative w-full max-w-md mx-auto bg-gray-900 rounded-2xl border ${styles.borderColor} shadow-2xl transform transition-all duration-300 scale-100`}
-        style={{
-          background: 'linear-gradient(135deg, rgba(17, 24, 39, 0.95), rgba(31, 41, 55, 0.95))',
-        }}
+        className="ui-card ui-dialog-panel relative m-auto w-full max-w-md [overflow-wrap:anywhere]"
       >
         {/* Close button */}
-        <button
-          onClick={onClose}
-          className="absolute top-4 right-4 p-2 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-gray-700/50"
-        >
-          <FontAwesomeIcon icon={faTimes} size="sm" />
-        </button>
+        {showCloseButton && (
+          <button
+            type="button"
+            aria-label="Close confirmation"
+            onClick={onClose}
+            className="ui-button ui-button--icon ui-button--ghost absolute right-3 top-3"
+          >
+            <FontAwesomeIcon icon={faTimes} size="sm" />
+          </button>
+        )}
 
         {/* Content */}
-        <div className="p-6">
+        <div>
           {/* Icon */}
-          <div className="flex items-center justify-center w-16 h-16 mx-auto mb-4 rounded-full bg-gray-800/50">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--ui-raised)]">
             <FontAwesomeIcon 
               icon={icon} 
               className={`text-2xl ${styles.iconColor}`}
@@ -94,36 +121,39 @@ const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           </div>
 
           {/* Title */}
-          <h3 className="text-xl font-semibold text-white text-center mb-2">
+          <h3 id={titleId} className="ui-title mb-2 text-center">
             {title}
           </h3>
 
           {/* Message */}
-          <p className="text-gray-300 text-center mb-6 leading-relaxed">
+          <div id={messageId} className="ui-muted mb-6 text-center leading-relaxed">
             {message}
-          </p>
+          </div>
 
           {/* Buttons */}
-          <div className="flex gap-3">
+          <div className="ui-dialog-actions">
             <button
+              ref={cancelRef}
+              type="button"
               onClick={onClose}
-              className="flex-1 px-4 py-3 text-gray-300 bg-gray-700/50 hover:bg-gray-600/50 rounded-xl transition-all duration-200 font-medium border border-gray-600/50 hover:border-gray-500/50"
+              className="ui-button ui-button--secondary"
             >
               {cancelText}
             </button>
             <button
+              type="button"
               onClick={() => {
                 onConfirm();
                 onClose();
               }}
-              className={`flex-1 px-4 py-3 text-white rounded-xl transition-all duration-200 font-medium focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-gray-900 ${styles.confirmButton}`}
+              className={`ui-button ${styles.confirmButton}`}
             >
               {confirmText}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };
 

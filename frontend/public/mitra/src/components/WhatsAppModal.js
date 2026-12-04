@@ -9,7 +9,8 @@ import { whatsAppClient } from '../services/whatsappClient.js';
  * 3. Real-time notifications and message dispatch
  */
 export class WhatsAppModal {
-  constructor(eventBus) {
+  constructor(eventBus, lifecycle) {
+    this.lifecycle = lifecycle;
     this.eventBus = eventBus;
     this.element = document.createElement('div');
     this.element.className = 'mitra-whatsapp-modal-overlay';
@@ -36,9 +37,9 @@ export class WhatsAppModal {
     this.render();
 
     // Subscribe to microservice state changes
-    this.unsubscribeState = whatsAppClient.subscribe((state) => {
-      this.updateStateView(state);
-    });
+    lifecycle.add(whatsAppClient.subscribe((state) => {
+      if (!lifecycle.signal.aborted) this.updateStateView(state);
+    }));
 
     // Close on backdrop click
     this.element.addEventListener('click', (e) => {
@@ -51,7 +52,7 @@ export class WhatsAppModal {
         this.close();
       }
     };
-    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keydown', this.handleKeyDown, { signal: lifecycle.signal });
   }
 
   open() {
@@ -281,6 +282,7 @@ export class WhatsAppModal {
         btnSend.textContent = 'Sending to Telegram...';
         try {
           await whatsAppClient.sendTelegramMessage(chatId, msg);
+          if (this.lifecycle.signal.aborted) return;
           if (inputMsg) inputMsg.value = '';
           if (feedback) {
             feedback.style.display = 'block';
@@ -288,9 +290,10 @@ export class WhatsAppModal {
             feedback.style.color = '#00e676';
             feedback.style.border = '1px solid rgba(0, 230, 118, 0.3)';
             feedback.innerHTML = `✓ Telegram message delivered successfully to ${chatId}!`;
-            setTimeout(() => { feedback.style.display = 'none'; }, 4000);
+            this.lifecycle.timeout(() => { feedback.style.display = 'none'; }, 4000);
           }
         } catch (err) {
+          if (this.lifecycle.signal.aborted) return;
           if (feedback) {
             feedback.style.display = 'block';
             feedback.style.background = 'rgba(235, 87, 87, 0.15)';
@@ -299,11 +302,13 @@ export class WhatsAppModal {
             feedback.innerHTML = `⚠️ Delivery Failed: ${err.message || 'Error sending Telegram message'}`;
           }
         } finally {
-          btnSend.disabled = false;
-          btnSend.innerHTML = `
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
-            Send Telegram Message Now
-          `;
+          if (!this.lifecycle.signal.aborted) {
+            btnSend.disabled = false;
+            btnSend.innerHTML = `
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+              Send Telegram Message Now
+            `;
+          }
         }
       });
     }
@@ -380,10 +385,12 @@ export class WhatsAppModal {
 
         try {
           await whatsAppClient.requestPairingCode(phone);
+          if (this.lifecycle.signal.aborted) return;
         } catch (err) {
+          if (this.lifecycle.signal.aborted) return;
           alert(`Pairing Request Failed: ${err.message || 'Could not generate pairing code'}`);
         } finally {
-          if (btnReq) {
+          if (!this.lifecycle.signal.aborted && btnReq) {
             btnReq.disabled = false;
             btnReq.textContent = 'Request Pairing Code';
           }
@@ -397,8 +404,9 @@ export class WhatsAppModal {
       btnCopy.addEventListener('click', () => {
         const code = btnCopy.getAttribute('data-code') || '';
         navigator.clipboard.writeText(code).then(() => {
+          if (this.lifecycle.signal.aborted) return;
           btnCopy.textContent = '✓ Copied!';
-          setTimeout(() => { btnCopy.textContent = '📋 Copy Code'; }, 2000);
+          this.lifecycle.timeout(() => { btnCopy.textContent = '📋 Copy Code'; }, 2000);
         });
       });
     }
@@ -748,11 +756,15 @@ export class WhatsAppModal {
         this.updateStateView(whatsAppClient.getState());
         try {
           await whatsAppClient.refreshContacts();
+          if (this.lifecycle.signal.aborted) return;
         } catch (e) {
+          if (this.lifecycle.signal.aborted) return;
           alert(`Sync Error: ${e.message}`);
         } finally {
-          this.isSyncing = false;
-          this.updateStateView(whatsAppClient.getState());
+          if (!this.lifecycle.signal.aborted) {
+            this.isSyncing = false;
+            this.updateStateView(whatsAppClient.getState());
+          }
         }
       });
     }
@@ -763,6 +775,7 @@ export class WhatsAppModal {
       btnDisc.addEventListener('click', async () => {
         if (confirm('Are you sure you want to disconnect this WhatsApp session?')) {
           await whatsAppClient.disconnectSession();
+          if (this.lifecycle.signal.aborted) return;
           this.selectedContact = null;
         }
       });
@@ -847,6 +860,7 @@ export class WhatsAppModal {
 
         try {
           await whatsAppClient.sendMessage(recipient, message);
+          if (this.lifecycle.signal.aborted) return;
           if (textarea) textarea.value = '';
           if (feedback) {
             feedback.style.display = 'block';
@@ -854,9 +868,10 @@ export class WhatsAppModal {
             feedback.style.color = '#00e676';
             feedback.style.border = '1px solid rgba(0, 230, 118, 0.3)';
             feedback.innerHTML = `✓ Message sent successfully to ${this.selectedContact ? this.selectedContact.name : recipient}!`;
-            setTimeout(() => { feedback.style.display = 'none'; }, 4000);
+            this.lifecycle.timeout(() => { feedback.style.display = 'none'; }, 4000);
           }
         } catch (err) {
+          if (this.lifecycle.signal.aborted) return;
           if (feedback) {
             feedback.style.display = 'block';
             feedback.style.background = 'rgba(235, 87, 87, 0.15)';
@@ -865,12 +880,14 @@ export class WhatsAppModal {
             feedback.innerHTML = `✕ Delivery Failed: ${err.message || 'Error sending message'}`;
           }
         } finally {
-          this.isSending = false;
-          btnSend.disabled = false;
-          btnSend.innerHTML = `
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
-            Send WhatsApp Message
-          `;
+          if (!this.lifecycle.signal.aborted) {
+            this.isSending = false;
+            btnSend.disabled = false;
+            btnSend.innerHTML = `
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+              Send WhatsApp Message
+            `;
+          }
         }
       });
     }

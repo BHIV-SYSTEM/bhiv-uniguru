@@ -11,46 +11,32 @@ const NotFoundPage = () => {
   const { isLoggedIn } = useAuth();
 
   return (
-    <div className="relative min-h-screen flex items-center justify-center">
+    <main lang="en" className="relative flex min-h-screen items-center justify-center px-4 pb-24 pt-8 sm:pt-12">
       {/* Content */}
-      <div className="relative z-10 text-center px-4 max-w-2xl mx-auto">
+      <div className="relative z-10 mx-auto w-full max-w-2xl text-center">
         {/* Logo */}
-        <div className="flex items-center justify-center mb-8">
+        <div className="mb-5 flex items-center justify-center gap-3">
           <img
             src={uniguru}
-            alt="UniGuru Logo"
-            className="w-16 h-16 sm:w-20 sm:h-20 object-contain mr-4"
+            alt=""
+            className="h-12 w-12 object-contain sm:h-14 sm:w-14"
           />
-          <h1 className="text-3xl sm:text-4xl font-bold bg-clip-text text-transparent"
-              style={{
-                background: "linear-gradient(135deg, #b18615, #d4a01c, #f7c52d, #d4a01c, #b18615)",
-                backgroundClip: "text",
-                WebkitBackgroundClip: "text"
-              }}>
-            UniGuru
-          </h1>
+          <span className="text-xl font-semibold text-[var(--ui-gold)]">UniGuru</span>
         </div>
 
         {/* 404 Icon */}
-        <div className="mb-8">
-          <FontAwesomeIcon 
-            icon={faExclamationTriangle} 
-            className="text-6xl sm:text-8xl text-yellow-500 mb-4" 
-          />
+        <div className="mb-2 text-[var(--ui-gold)]" aria-hidden="true">
+          <FontAwesomeIcon icon={faExclamationTriangle} className="text-3xl" />
         </div>
 
         {/* 404 Text */}
         <div className="mb-8">
-          <h2 className="text-6xl sm:text-8xl font-bold text-white mb-4">
-            404
-          </h2>
-          <h3 className="text-2xl sm:text-3xl font-semibold text-gray-300 mb-4">
-            Page Not Found
-          </h3>
-          <p className="text-lg text-gray-400 mb-2">
+          <p className="mb-1 text-sm font-semibold text-[var(--ui-gold)]">404</p>
+          <h1 className="ui-title mb-3">Page Not Found</h1>
+          <p className="ui-muted mb-2 text-base">
             Oops! The page you're looking for doesn't exist.
           </p>
-          <p className="text-base text-gray-500">
+          <p className="ui-muted text-sm">
             It might have been moved, deleted, or you entered the wrong URL.
           </p>
         </div>
@@ -77,10 +63,10 @@ const NotFoundPage = () => {
         </div>
 
         {/* Additional Help */}
-        <div className="mt-12 p-6 bg-gray-900/30 backdrop-blur-sm border border-gray-700 rounded-lg">
-          <h4 className="text-lg font-semibold text-white mb-3">
+        <div className="ui-card mt-8 p-4 sm:p-6">
+          <h2 className="mb-3 text-lg font-semibold">
             Need Help?
-          </h4>
+          </h2>
           <p className="text-gray-300 text-sm mb-4">
             If you believe this is an error, you can try these options:
           </p>
@@ -106,36 +92,36 @@ const NotFoundPage = () => {
 
         {/* Quick Navigation */}
         <div className="mt-8">
-          <p className="text-gray-500 text-sm mb-4">Quick Navigation:</p>
+          <p className="ui-muted mb-4 text-sm">Quick Navigation:</p>
           <div className="flex flex-wrap justify-center gap-3">
             <button
               onClick={() => navigate("/")}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors border border-gray-700 hover:border-gray-600 rounded-full"
+              className="ui-button ui-button--outline"
             >
               Home
             </button>
             <button
               onClick={() => navigate(isLoggedIn ? "/chatpage" : "/login")}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors border border-gray-700 hover:border-gray-600 rounded-full"
+              className="ui-button ui-button--outline"
             >
               Chat
             </button>
             <button
               onClick={() => navigate("/login")}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors border border-gray-700 hover:border-gray-600 rounded-full"
+              className="ui-button ui-button--outline"
             >
               Login
             </button>
             <button
               onClick={() => navigate("/signup")}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors border border-gray-700 hover:border-gray-600 rounded-full"
+              className="ui-button ui-button--outline"
             >
               Sign Up
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </main>
   );
 };
 

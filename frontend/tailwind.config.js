@@ -23,25 +23,25 @@ export default {
       colors: {
         // Glassmorphism card colors (only for the card, not background)
         glass: {
-          card: 'rgba(255, 255, 255, 0.13)', // Glass card background
-          border: 'rgba(255, 255, 255, 0.1)', // Glass card border
-          input: 'rgba(255, 255, 255, 0.07)', // Input background
+          card: 'var(--ui-surface)', // Shared loading surfaces
+          border: 'var(--ui-border)', // Shared loading borders
+          input: 'var(--ui-field)',
           sidebar: 'rgba(26, 26, 46, 0.95)', // Sidebar background
           'sidebar-light': 'rgba(255, 255, 255, 0.05)', // Light sidebar elements
           'sidebar-border': 'rgba(255, 255, 255, 0.1)', // Sidebar borders
         },
         // Text colors for glassmorphism
         text: {
-          glass: '#ffffff', // White text on glass
-          placeholder: '#e5e5e5', // Placeholder text
-          button: '#080710', // Dark text on white button
+          glass: 'rgb(var(--ui-text-rgb) / <alpha-value>)',
+          placeholder: 'var(--ui-muted)',
+          button: 'var(--ui-on-light)',
         }
       },
       fontFamily: {
-        // Poppins font (matching CodePen)
-        'poppins': ['Poppins', 'sans-serif'],
-        'inder': ['Inder', 'sans-serif'],
-        'inknut': ['Inknut Antiqua', 'serif'],
+        sans: ['var(--ui-font-body)'],
+        heading: ['var(--ui-font-heading)'],
+        // Compatibility for existing auth route utilities.
+        poppins: ['var(--ui-font-body)'],
       },
       spacing: {
         '18': '4.5rem',
@@ -49,11 +49,10 @@ export default {
         '128': '32rem',
       },
       borderRadius: {
-        'glass': '10px', // Glass card border radius
+        glass: 'var(--ui-radius-card)',
       },
       boxShadow: {
-        // Glassmorphism shadows (matching CodePen)
-        'glass': '0 0 40px rgba(8, 7, 16, 0.6)',
+        glass: 'var(--ui-shadow-card)',
       },
       backdropBlur: {
         'glass': '10px', // Glass backdrop blur

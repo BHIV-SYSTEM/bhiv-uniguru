@@ -1,15 +1,12 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
-import StarsCanvas from "../components/StarBackground";
-// import Navbar from "../components/Navbar";
+import AuthLayout from "../components/AuthLayout";
 import toast from "react-hot-toast";
 import axios from "axios";
-import BHI from "../assets/blackhole-logo.png";
 import AuthCard from "../components/AuthCard";
 import AuthInput from "../components/AuthInput";
 import AuthButton from "../components/AuthButton";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faCheckCircle } from "@fortawesome/free-solid-svg-icons";
+import { faCircleCheck, faEnvelope } from "@fortawesome/free-solid-svg-icons";
 
 const ForgotPasswordPage: React.FC = () => {
   const [email, setEmail] = useState("");
@@ -66,123 +63,72 @@ const ForgotPasswordPage: React.FC = () => {
   };
 
   return (
-    <div className="relative min-h-screen">
-      {/* Star Background */}
-      <div className="fixed inset-0 z-0">
-        <StarsCanvas />
-      </div>
-
-
-      {/* Forgot Password Container */}
-      <div className="relative z-10">
-        {!isSubmitted ? (
-          <AuthCard title="Forgot Password">
-            <form onSubmit={handleSubmit}>
-              <AuthInput
-                type="email"
-                name="email"
-                placeholder="Enter your email"
-                value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  if (error) setError(undefined);
-                }}
-                required
-                autoComplete="email"
-                label="Email"
-                error={error}
-              />
-
-              <AuthButton
-                type="submit"
-                loading={isLoading}
-                disabled={isLoading}
-                variant="primary"
-              >
-                {isLoading ? "Sending..." : "Send Reset Email"}
-              </AuthButton>
-            </form>
-          </AuthCard>
-        ) : (
-          <AuthCard title="Email Sent!">
-            <div className="text-center space-y-6">
-              <div className="flex justify-center">
-                <div className="w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center">
-                  <FontAwesomeIcon
-                    icon={faCheckCircle}
-                    className="text-green-400 text-2xl"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <p className="text-glass font-poppins">
-                  We've sent a password reset link to{" "}
-                  <span className="font-semibold">{email}</span>
-                </p>
-                <p className="text-sm text-glass/70 font-poppins">
-                  Didn't receive the email? Check your spam folder or{" "}
-                  <button
-                    onClick={() => {
-                      setIsSubmitted(false);
-                      setEmail("");
-                      setError(undefined);
-                    }}
-                    className="text-blue-300 hover:underline font-medium"
-                  >
-                    try again
-                  </button>
-                </p>
-              </div>
-            </div>
-          </AuthCard>
-        )}
-
-        {/* Additional Links */}
-        <div className="fixed bottom-8 left-1/2 transform -translate-x-1/2 text-center space-y-2 z-20">
-          <div className="text-white text-sm space-y-1 font-poppins">
-            <p>
-              Remember your password?{" "}
-              <Link
-                to="/login"
-                className="text-blue-300 hover:text-blue-200 underline transition-colors duration-200"
-              >
-                Login here
-              </Link>
-            </p>
-            <p>
-              Don't have an account?{" "}
-              <Link
-                to="/signup"
-                className="text-blue-300 hover:text-blue-200 underline transition-colors duration-200"
-              >
-                Sign up here
-              </Link>
-            </p>
-            <p>
-              <Link
-                to="/"
-                className="text-white/70 hover:text-white underline transition-colors duration-200"
-              >
-                Back to Home
-              </Link>
-            </p>
+    <AuthLayout
+      links={
+        <>
+          <p>Remember your password? <Link className="auth-link" to="/login">Back to Login</Link></p>
+          <div className="auth-link-row">
+            <Link className="auth-link auth-link--muted" to="/signup">Create an account</Link>
+            <Link className="auth-link auth-link--muted" to="/">Back to Home</Link>
           </div>
-        </div>
-      </div>
-
-      {/* Footer with blackhole logo - Hidden on mobile */}
-      <footer className="absolute bottom-5 right-5 z-10 hidden sm:block">
-        <a 
-          href="https://blackholeinfiverse.com/" 
-          target="_blank" 
-          rel="noopener noreferrer"
-          className="block hover:scale-105 transition-transform duration-200"
+        </>
+      }
+    >
+      {!isSubmitted ? (
+        <AuthCard
+          title="Forgot Password"
+          subtitle="Enter the email you use for UniGuru to request a password reset link."
+          icon={faEnvelope}
         >
-          <img src={BHI} alt="BHI Logo" className="h-12" />
-        </a>
-      </footer>
-    </div>
+          <form onSubmit={handleSubmit}>
+            <AuthInput
+              type="email"
+              name="email"
+              placeholder="Enter your email"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (error) setError(undefined);
+              }}
+              required
+              autoComplete="email"
+              label="Email"
+              error={error}
+            />
+
+            <AuthButton
+              type="submit"
+              loading={isLoading}
+              disabled={isLoading}
+              variant="primary"
+            >
+              {isLoading ? "Sending..." : "Send Reset Email"}
+            </AuthButton>
+          </form>
+        </AuthCard>
+      ) : (
+        <AuthCard title="Email Sent!" subtitle="Check your inbox for the next step." icon={faCircleCheck} tone="success">
+          <p className="auth-feedback auth-feedback--success" role="status">
+            We sent a password reset link to <strong>{email}</strong>.
+          </p>
+          <p className="auth-recovery-help">
+            Didn’t receive the email? Check your spam folder or{" "}
+            <button
+              type="button"
+              className="auth-link"
+              onClick={() => {
+                setIsSubmitted(false);
+                setEmail("");
+                setError(undefined);
+              }}
+            >
+              try again
+            </button>
+            .
+          </p>
+        </AuthCard>
+      )}
+    </AuthLayout>
   );
 };
 

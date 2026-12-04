@@ -2,7 +2,8 @@ import { getActiveMitraAvatar, renderAvatarElement, isVideoAsset, setCachedActiv
 import { companionStorage } from '../services/companionStorage.js';
 
 export class AvatarModal {
-  constructor(eventBus, contextStore) {
+  constructor(eventBus, contextStore, lifecycle) {
+    this.lifecycle = lifecycle;
     this.eventBus = eventBus;
     this.contextStore = contextStore;
     this.element = document.createElement('div');
@@ -282,6 +283,7 @@ export class AvatarModal {
     // 2. Read file to Base64 in background for permanent persistence in IndexedDB
     const reader = new FileReader();
     reader.onload = async (evt) => {
+      if (this.lifecycle.signal.aborted) return;
       const dataUrl = evt.target.result;
       setCachedActiveAvatar(dataUrl, isVideo);
       try {
@@ -314,6 +316,7 @@ export class AvatarModal {
   }
 
   close(notifyOnClose = true) {
+    if (this.lifecycle.signal.aborted) return;
     const wasOpen = this.isOpen || this.element.style.display === 'flex';
     this.isOpen = false;
     this.element.style.setProperty('display', 'none', 'important');

@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from "react";
+import "./LearningTools.css";
+import { useId, useMemo, useRef, useState } from "react";
 import type { GraphNode, GraphEdge } from "../types/sanskrit";
 
 // ── Node colour palette by type ───────────────────────────────────────────────
@@ -194,12 +195,14 @@ const SanskritDecoderGraph = ({
   height = 420,
 }: Props) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const graphDomId = useId();
 
   const [hovered, setHovered] = useState<string | null>(null);
 
   const [tooltip, setTooltip] = useState<{
     x: number;
     y: number;
+    width: number;
     node: LayoutNode;
   } | null>(null);
 
@@ -279,195 +282,179 @@ const SanskritDecoderGraph = ({
   }, [placed]);
 
   return (
-    <div className="relative select-none">
-      <svg
-        ref={svgRef}
-        width={width}
-        height={height}
-        className="w-full rounded-xl"
-        style={{
-          background:
-            "linear-gradient(135deg,#0d0d1a 0%,#0f172a 100%)",
-        }}
-        viewBox={`0 0 ${width} ${height}`}
-      >
-        <defs>
-          <marker
-            id="arrow"
-            markerWidth="6"
-            markerHeight="6"
-            refX="5"
-            refY="3"
-            orient="auto"
+    <div className="decoder-graph">
+      <p className="decoder-graph__hint">Scroll the graph if needed, or explore the text view below.</p>
+      <div className="decoder-graph__viewport" role="region" aria-label="Scrollable knowledge graph" tabIndex={0}>
+        <div className="decoder-graph__canvas">
+          <svg
+            ref={svgRef}
+            aria-hidden="true"
+            width={width}
+            height={height}
+            className="decoder-graph__svg"
+            viewBox={`0 0 ${width} ${height}`}
           >
-            <path
-              d="M0,0 L0,6 L6,3 z"
-              fill="#6b7280"
-            />
-          </marker>
+            <defs>
+              <marker
+                id={`${graphDomId}-arrow`}
+                markerWidth="6"
+                markerHeight="6"
+                refX="5"
+                refY="3"
+                orient="auto"
+              >
+                <path
+                  d="M0,0 L0,6 L6,3 z"
+                  fill="#9a8db6"
+                />
+              </marker>
+            </defs>
 
-          <filter id="glow-purple">
-            <feGaussianBlur
-              stdDeviation="3"
-              result="blur"
-            />
+            {/* Edges */}
+            {rawEdges.map((edge, index) => {
+              const src = placedById.get(edge.from);
+              const tgt = placedById.get(edge.to);
 
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
+              if (!src || !tgt) {
+                return null;
+              }
 
-        {/* Edges */}
-        {rawEdges.map((edge, index) => {
-          const src = placedById.get(edge.from);
-          const tgt = placedById.get(edge.to);
+              const color =
+                EDGE_COLORS[edge.type] ?? DEFAULT_EDGE;
 
-          if (!src || !tgt) {
-            return null;
-          }
+              const dx = tgt.px - src.px;
+              const dy = tgt.py - src.py;
 
-          const color =
-            EDGE_COLORS[edge.type] ?? DEFAULT_EDGE;
+              const dist =
+                Math.sqrt(dx * dx + dy * dy) || 1;
 
-          const dx = tgt.px - src.px;
-          const dy = tgt.py - src.py;
+              const ex =
+                tgt.px - (dx / dist) * (tgt.r + 4);
 
-          const dist =
-            Math.sqrt(dx * dx + dy * dy) || 1;
+              const ey =
+                tgt.py - (dy / dist) * (tgt.r + 4);
 
-          const ex =
-            tgt.px - (dx / dist) * (tgt.r + 4);
+              return (
+                <line
+                  key={`${edge.from}-${edge.to}-${edge.type}-${index}`}
+                  x1={src.px}
+                  y1={src.py}
+                  x2={ex}
+                  y2={ey}
+                  stroke={color}
+                  strokeWidth={1.5}
+                  strokeOpacity={0.85}
+                  markerEnd={`url(#${graphDomId}-arrow)`}
+                />
+              );
+            })}
 
-          const ey =
-            tgt.py - (dy / dist) * (tgt.r + 4);
+            {/* Nodes */}
+            {placed.map((node) => {
+              const palette =
+                NODE_COLORS[node.type] ?? DEFAULT_COLOR;
 
-          return (
-            <line
-              key={`${edge.from}-${edge.to}-${edge.type}-${index}`}
-              x1={src.px}
-              y1={src.py}
-              x2={ex}
-              y2={ey}
-              stroke={color}
-              strokeWidth={1.2}
-              strokeOpacity={0.55}
-              markerEnd="url(#arrow)"
-            />
-          );
-        })}
+              const isHovered = hovered === node.id;
 
-        {/* Nodes */}
-        {placed.map((node) => {
-          const palette =
-            NODE_COLORS[node.type] ?? DEFAULT_COLOR;
+              const label =
+                node.label.length > 14
+                  ? `${node.label.slice(0, 13)}…`
+                  : node.label;
 
-          const isHovered = hovered === node.id;
+              return (
+                <g
+                  key={node.id}
+                  transform={`translate(${node.px},${node.py})`}
+                  className="decoder-graph__label-target"
+                  onMouseEnter={(event) => {
+                    setHovered(node.id);
 
-          const label =
-            node.label.length > 14
-              ? `${node.label.slice(0, 13)}…`
-              : node.label;
+                    const svgRect =
+                      svgRef.current?.getBoundingClientRect();
 
-          return (
-            <g
-              key={node.id}
-              transform={`translate(${node.px},${node.py})`}
-              style={{ cursor: "pointer" }}
-              onMouseEnter={(event) => {
-                setHovered(node.id);
+                    setTooltip({
+                      x:
+                        event.clientX -
+                        (svgRect?.left ?? 0),
+                      y:
+                        event.clientY -
+                        (svgRect?.top ?? 0),
+                      width: svgRect?.width ?? width,
+                      node,
+                    });
+                  }}
+                  onMouseLeave={() => {
+                    setHovered(null);
+                    setTooltip(null);
+                  }}
+                >
+                  <circle
+                    r={isHovered ? node.r + 3 : node.r}
+                    fill={palette.fill}
+                    stroke={palette.stroke}
+                    strokeWidth={isHovered ? 2.5 : 1.5}
+                    className="decoder-graph__node"
+                  />
 
-                const svgRect =
-                  svgRef.current?.getBoundingClientRect();
+                  <text
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                    fontSize={
+                      node.type === "sanskrit_concept"
+                        ? 12
+                        : 11
+                    }
+                    fontFamily="var(--decoder-script-font)"
+                    fontWeight={
+                      node.type === "sanskrit_concept"
+                        ? "700"
+                        : "500"
+                    }
+                    fill={palette.text}
+                    style={{ pointerEvents: "none" }}
+                  >
+                    {label}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
 
-                setTooltip({
-                  x:
-                    event.clientX -
-                    (svgRect?.left ?? 0),
-                  y:
-                    event.clientY -
-                    (svgRect?.top ?? 0),
-                  node,
-                });
-              }}
-              onMouseLeave={() => {
-                setHovered(null);
-                setTooltip(null);
+          {/* Hover tooltip */}
+          {tooltip && (
+            <div
+              aria-hidden="true"
+              className="decoder-graph__tooltip"
+              style={{
+                left: Math.min(
+                  tooltip.x + 10,
+                  Math.max(tooltip.width - 200, 0)
+                ),
+                top: Math.max(tooltip.y - 60, 0),
+                maxWidth: "min(200px, 100%)",
               }}
             >
-              <circle
-                r={isHovered ? node.r + 3 : node.r}
-                fill={palette.fill}
-                stroke={palette.stroke}
-                strokeWidth={isHovered ? 2.5 : 1.5}
-                style={{
-                  transition: "all 0.15s ease",
-                }}
-                filter={
-                  isHovered
-                    ? "url(#glow-purple)"
-                    : undefined
-                }
-              />
+              <div className="font-bold text-purple-300">
+                {tooltip.node.label}
+              </div>
 
-              <text
-                textAnchor="middle"
-                dominantBaseline="middle"
-                fontSize={
-                  node.type === "sanskrit_concept"
-                    ? 9
-                    : 8
-                }
-                fontFamily="'Inter', sans-serif"
-                fontWeight={
-                  node.type === "sanskrit_concept"
-                    ? "700"
-                    : "400"
-                }
-                fill={palette.text}
-                style={{ pointerEvents: "none" }}
-              >
-                {label}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
+              <div className="text-gray-400 mt-0.5 capitalize">
+                {tooltip.node.type.replace(/_/g, " ")}
+              </div>
 
-      {/* Hover tooltip */}
-      {tooltip && (
-        <div
-          className="absolute z-50 bg-gray-900 border border-purple-700/60 rounded-lg px-3 py-2 text-xs text-white shadow-xl pointer-events-none"
-          style={{
-            left: Math.min(
-              tooltip.x + 10,
-              Math.max(width - 180, 0)
-            ),
-            top: Math.max(tooltip.y - 60, 0),
-            maxWidth: 200,
-          }}
-        >
-          <div className="font-bold text-purple-300">
-            {tooltip.node.label}
-          </div>
-
-          <div className="text-gray-400 mt-0.5 capitalize">
-            {tooltip.node.type.replace(/_/g, " ")}
-          </div>
-
-          <div className="text-gray-500 mt-0.5 text-xs truncate">
-            {typeof tooltip.node.provenance === "string"
-              ? tooltip.node.provenance
-              : JSON.stringify(
-                  tooltip.node.provenance
-                )}
-          </div>
+              <div className="decoder-muted mt-0.5 text-xs">
+                {typeof tooltip.node.provenance === "string"
+                  ? tooltip.node.provenance
+                  : JSON.stringify(
+                      tooltip.node.provenance
+                    )}
+              </div>
+            </div>
+          )}
         </div>
-      )}
-
-      {/* Legend */}
-      <div className="flex flex-wrap gap-2 mt-2 px-1">
+      </div>
+      <h3 className="decoder-graph__legend-title">Node types</h3>
+      <div className="decoder-graph__legend">
         {Object.entries(NODE_COLORS)
           .filter(([type]) =>
             rawNodes.some(
@@ -487,12 +474,60 @@ const SanskritDecoderGraph = ({
                 }}
               />
 
-              <span className="text-gray-400 text-xs capitalize">
+              <span className="decoder-muted text-xs capitalize">
                 {type.replace(/_/g, " ")}
               </span>
             </div>
           ))}
       </div>
+
+      <details className="decoder-graph__text">
+        <summary className="min-h-11 cursor-pointer rounded-xl px-4 py-3 text-sm font-medium text-purple-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-300">
+          Read graph nodes and relationships
+        </summary>
+        <div className="space-y-4 px-4 pb-4 text-sm text-gray-200">
+          <div>
+            <h3 className="mb-2 font-semibold text-white">Nodes</h3>
+            {rawNodes.length === 0 ? <p>No graph nodes were supplied.</p> : (
+              <ul className="space-y-1">
+                {rawNodes.map((node) => (
+                  <li key={node.id}>
+                    <details className="rounded-lg border border-gray-700 px-2">
+                      <summary className="min-h-11 cursor-pointer rounded px-2 py-2.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-300">
+                        {node.label}
+                      </summary>
+                      <dl className="space-y-1 px-2 pb-3 text-gray-300">
+                        <div><dt className="inline font-medium">Node ID </dt><dd className="inline">{node.id}</dd></div>
+                        <div><dt className="inline font-medium">Type </dt><dd className="inline">{node.type.replace(/_/g, " ")}</dd></div>
+                        {node.address && <div><dt className="inline font-medium">Address </dt><dd className="inline">{node.address}</dd></div>}
+                        {node.provenance && (
+                          <div><dt className="inline font-medium">Provenance </dt><dd className="inline">{typeof node.provenance === "string" ? node.provenance : JSON.stringify(node.provenance)}</dd></div>
+                        )}
+                      </dl>
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <h3 className="mb-2 font-semibold text-white">Relationships</h3>
+            {rawEdges.length === 0 ? <p>No graph relationships were supplied.</p> : (
+              <ul className="space-y-2">
+                {rawEdges.map((edge, index) => (
+                  <li key={`${edge.from}-${edge.to}-${edge.type}-${index}`} className="rounded-lg border border-gray-700 px-3 py-2">
+                    <p>{placedById.get(edge.from)?.label ?? edge.from} → {placedById.get(edge.to)?.label ?? edge.to}</p>
+                    <p className="text-gray-300">{edge.type.replace(/_/g, " ")} · {edge.evidence_type}</p>
+                    {edge.provenance && (
+                      <p className="text-gray-300">Provenance {typeof edge.provenance === "string" ? edge.provenance : JSON.stringify(edge.provenance)}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </details>
     </div>
   );
 };

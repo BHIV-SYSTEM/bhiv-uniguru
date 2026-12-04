@@ -1,4 +1,5 @@
 import { contextStore } from '../services/contextStore.js';
+import { runtimeService } from '../services/RuntimeService.js';
 
 export class HealthPanel {
   constructor(eventBus) {
@@ -6,8 +7,6 @@ export class HealthPanel {
     this.element = document.createElement('div');
     this.element.className = 'mitra-health-panel';
     this.element.style.display = 'none';
-
-    const now = new Date().toLocaleTimeString();
 
     this.element.innerHTML = `
       <div class="health-header" style="display:flex; justify-content:space-between; align-items:center;">
@@ -17,19 +16,19 @@ export class HealthPanel {
       <div class="health-stats">
         <div class="stat-row">
           <span>Status</span>
-          <span id="health-status" class="status-indicator green">Healthy</span>
+          <span id="health-status" class="status-indicator yellow">Unknown</span>
         </div>
         <div class="stat-row">
           <span>Latency</span>
-          <span id="health-latency">12ms</span>
+          <span id="health-latency">—</span>
         </div>
         <div class="stat-row">
           <span>Runtime</span>
-          <span style="color:#a29bfe; font-weight:600;">TANTRA Active</span>
+          <span style="color:#a29bfe; font-weight:600;">TANTRA</span>
         </div>
         <div class="stat-row">
           <span>Intelligence</span>
-          <span style="color:#00d2ff; font-weight:600;">UniGuru Connected</span>
+          <span style="color:#00d2ff; font-weight:600;">UniGuru</span>
         </div>
         <div class="stat-row">
           <span>Control Plane</span>
@@ -37,7 +36,7 @@ export class HealthPanel {
         </div>
         <div class="stat-row">
           <span>Last Sync</span>
-          <span id="health-sync">${now}</span>
+          <span id="health-sync">—</span>
         </div>
       </div>
       <div style="margin-top:10px; display:flex; gap:6px;">
@@ -53,6 +52,7 @@ export class HealthPanel {
     this.statusEl = this.element.querySelector('#health-status');
     this.latencyEl = this.element.querySelector('#health-latency');
     this.syncEl = this.element.querySelector('#health-sync');
+    this.updateHealth(runtimeService);
 
     const btnClose = this.element.querySelector('#btn-close-health');
     const btnClear = this.element.querySelector('#btn-clear-history');
@@ -82,23 +82,7 @@ export class HealthPanel {
 
     if (this.eventBus) {
       this.eventBus.on('health.changed', (data) => {
-        this.updateHealth(data);
-      });
-
-      this.eventBus.on('runtime.thinking', (data) => {
-        this.updateHealth({ status: 'Thinking', latency: 'active' });
-      });
-
-      this.eventBus.on('runtime.executing', (data) => {
-        this.updateHealth({ status: 'Executing', latency: 'active' });
-      });
-
-      this.eventBus.on('capability.started', (data) => {
-        this.updateHealth({ status: 'Capability Running', latency: 'active' });
-      });
-
-      this.eventBus.on('runtime.idle', () => {
-        this.updateHealth({ status: 'Healthy', latency: '12ms' });
+        if (data.runtimeHealth) this.updateHealth(data);
       });
     }
   }
@@ -107,33 +91,22 @@ export class HealthPanel {
     if (data.status) {
       const statusMap = {
         'Healthy': 'green',
-        'Connected': 'green',
-        'Completed': 'green',
-        'Ready': 'green',
-        'Busy': 'yellow',
         'Connecting': 'yellow',
-        'Thinking': 'yellow',
-        'Executing': 'green',
-        'Capability Running': 'green',
-        'Waiting': 'yellow',
-        'Retrying': 'yellow',
-        'Error': 'red',
-        'Failed': 'red',
+        'Degraded': 'yellow',
         'Disconnected': 'red'
       };
-      const colorClass = statusMap[data.status] || 'green';
+      const colorClass = statusMap[data.status] || 'yellow';
       if (this.statusEl) {
         this.statusEl.className = `status-indicator ${colorClass}`;
         this.statusEl.textContent = data.status.charAt(0).toUpperCase() + data.status.slice(1);
       }
     }
-    if (data.latency && this.latencyEl) {
-      this.latencyEl.textContent = data.latency;
+    if (this.latencyEl) {
+      this.latencyEl.textContent = data.latency ?? '—';
     }
     
     if (this.syncEl) {
-      const now = new Date();
-      this.syncEl.textContent = now.toLocaleTimeString();
+      this.syncEl.textContent = data.latency ? new Date().toLocaleTimeString() : '—';
     }
   }
 

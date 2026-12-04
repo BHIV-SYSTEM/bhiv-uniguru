@@ -1,5 +1,8 @@
+import { runtimeService } from '../services/RuntimeService.js';
+
 export class ActivityIndicator {
-  constructor(eventBus) {
+  constructor(eventBus, lifecycle) {
+    lifecycle.add(() => clearTimeout(this.resetTimer));
     this.element = document.createElement('div');
     this.element.className = 'mitra-activity-indicator';
     this.element.setAttribute('role', 'status');
@@ -8,7 +11,7 @@ export class ActivityIndicator {
       <div class="indicator-left">
         <div class="indicator-dot idle"></div>
         <span class="indicator-badge idle">TANTRA</span>
-        <span class="indicator-text">Idle — Runtime Ready</span>
+        <span class="indicator-text">Idle</span>
       </div>
       <div class="indicator-right">
         <span class="indicator-eco">BHIV Ecosystem</span>
@@ -18,6 +21,7 @@ export class ActivityIndicator {
     this.dotEl = this.element.querySelector('.indicator-dot');
     this.badgeEl = this.element.querySelector('.indicator-badge');
     this.resetTimer = null;
+    this.showRuntimeHealth();
 
     if (eventBus) {
       eventBus.on('capability.started', (data) => {
@@ -60,10 +64,11 @@ export class ActivityIndicator {
       });
 
       eventBus.on('runtime.idle', () => {
-        this.setStatus('Idle — Runtime Ready', 'idle', 'TANTRA');
+        this.showRuntimeHealth();
       });
 
       eventBus.on('health.changed', (data) => {
+        if (data.runtimeHealth && this.stateClass === 'idle') this.showRuntimeHealth();
         if (data.status === 'Executing') this.setStatus('Executing via TANTRA...', 'running', 'TANTRA');
         if (data.status === 'Waiting') this.setStatus('Waiting in Queue...', 'waiting', 'QUEUE');
         if (data.status === 'Thinking') this.setStatus('Thinking — UniGuru Processing...', 'thinking', 'UNIGURU');
@@ -71,7 +76,19 @@ export class ActivityIndicator {
     }
   }
 
+  showRuntimeHealth() {
+    const labels = {
+      Healthy: 'Idle — Runtime Ready',
+      Connecting: 'Connecting to runtime…',
+      Disconnected: 'Runtime offline',
+      Degraded: 'Runtime degraded',
+      Unknown: 'Runtime status unknown',
+    };
+    this.setStatus(labels[runtimeService.status] ?? labels.Unknown, 'idle', 'TANTRA');
+  }
+
   setStatus(text, stateClass = 'idle', badgeText = 'RUNTIME') {
+    this.stateClass = stateClass;
     if (this.resetTimer) {
       clearTimeout(this.resetTimer);
       this.resetTimer = null;
@@ -85,7 +102,7 @@ export class ActivityIndicator {
     
     if (stateClass === 'completed' || stateClass === 'failed') {
       this.resetTimer = setTimeout(() => {
-        this.setStatus('Idle — Runtime Ready', 'idle', 'TANTRA');
+        this.showRuntimeHealth();
       }, 3500);
     }
   }

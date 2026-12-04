@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { gsap } from 'gsap';
+import { prefersReducedMotion, usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import './BubblyButton.css';
 
 interface BubblyButtonProps {
@@ -7,6 +8,7 @@ interface BubblyButtonProps {
   onClick?: () => void;
   className?: string;
   disabled?: boolean;
+  'aria-label'?: string;
   type?: 'button' | 'submit' | 'reset';
   variant?: 'primary' | 'secondary' | 'success' | 'warning' | 'danger';
   style?: React.CSSProperties;
@@ -17,6 +19,7 @@ const BubblyButton: React.FC<BubblyButtonProps> = ({
   onClick,
   className = '',
   disabled = false,
+  'aria-label': ariaLabel,
   type = 'button',
   variant = 'primary',
   style
@@ -24,16 +27,27 @@ const BubblyButton: React.FC<BubblyButtonProps> = ({
   const buttonRef = useRef<HTMLButtonElement>(null);
   // const bubblesRef = useRef<HTMLDivElement[]>([]);
   const isAnimating = useRef(false);
+  const reducedMotion = usePrefersReducedMotion();
+  const restingTransform = style?.transform;
 
   useEffect(() => {
     const button = buttonRef.current;
     if (!button) return;
+    if (reducedMotion) {
+      gsap.killTweensOf(button, 'scale');
+      button.style.transform = restingTransform ?? '';
+      button.querySelectorAll('.bubble').forEach((bubble) => {
+        gsap.killTweensOf(bubble);
+        bubble.remove();
+      });
+      return;
+    }
 
     const handleMouseEnter = () => {
       if (!disabled) {
         gsap.to(button, {
-          scale: 1.05,
-          duration: 0.3,
+          scale: 1.025,
+          duration: 0.18,
           ease: "power2.out"
         });
       }
@@ -43,7 +57,7 @@ const BubblyButton: React.FC<BubblyButtonProps> = ({
       if (!disabled) {
         gsap.to(button, {
           scale: 1,
-          duration: 0.3,
+          duration: 0.18,
           ease: "power2.out"
         });
       }
@@ -56,10 +70,10 @@ const BubblyButton: React.FC<BubblyButtonProps> = ({
       button.removeEventListener('mouseenter', handleMouseEnter);
       button.removeEventListener('mouseleave', handleMouseLeave);
     };
-  }, [disabled]);
+  }, [disabled, reducedMotion, restingTransform]);
 
   const createBubble = (x: number, y: number, delay: number = 0) => {
-    if (!buttonRef.current) return;
+    if (!buttonRef.current || prefersReducedMotion()) return;
 
     const bubble = document.createElement('div');
     bubble.className = 'bubble';
@@ -108,10 +122,19 @@ const BubblyButton: React.FC<BubblyButtonProps> = ({
       }, 0.05);
   };
 
-  const animateButton = (_e: React.MouseEvent<HTMLButtonElement>) => {
+  const animateButton = () => {
     if (disabled || isAnimating.current) return;
 
     isAnimating.current = true;
+    setTimeout(() => {
+      isAnimating.current = false;
+    }, 800);
+
+    if (prefersReducedMotion()) {
+      onClick?.();
+      return;
+    }
+
     const rect = buttonRef.current!.getBoundingClientRect();
     const centerX = rect.width / 2;
     const centerY = rect.height / 2;
@@ -150,11 +173,6 @@ const BubblyButton: React.FC<BubblyButtonProps> = ({
 
       setTimeout(() => createBubble(x, y, delay), (bubbleCount + i) * 10);
     }
-
-    // Reset animation flag
-    setTimeout(() => {
-      isAnimating.current = false;
-    }, 800);
 
     // Call original onClick
     if (onClick) {
@@ -202,6 +220,7 @@ const BubblyButton: React.FC<BubblyButtonProps> = ({
       type={type}
       onClick={animateButton}
       disabled={disabled}
+      aria-label={ariaLabel}
       style={{ ...style, position: 'relative', overflow: 'visible' }}
       className={`bubbly-button ${getVariantClass()} ${className}`}
     >

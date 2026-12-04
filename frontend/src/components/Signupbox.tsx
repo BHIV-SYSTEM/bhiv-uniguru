@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-hot-toast";
+import { faUserPlus } from "@fortawesome/free-solid-svg-icons";
 import AuthCard from "./AuthCard";
 import AuthInput from "./AuthInput";
 import AuthButton from "./AuthButton";
@@ -118,7 +119,7 @@ const Signupbox: React.FC = () => {
   };
 
   return (
-    <AuthCard title="Create Account">
+    <AuthCard title="Create Account" subtitle="Set up your account to create and learn with an AI Guru." icon={faUserPlus}>
       <form onSubmit={handleSubmit}>
         <AuthInput
           type="text"
@@ -158,7 +159,7 @@ const Signupbox: React.FC = () => {
 
         {/* General error message */}
         {errors.general && (
-          <p className="text-red-400 text-sm font-medium mt-4 font-poppins">
+          <p className="auth-feedback auth-feedback--error" role="alert">
             {errors.general}
           </p>
         )}

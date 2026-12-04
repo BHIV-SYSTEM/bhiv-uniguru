@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useLayoutEffect, useId, useRef } from 'react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faEdit, faTimes } from '@fortawesome/free-solid-svg-icons';
 
@@ -24,21 +24,29 @@ const RenameModal: React.FC<RenameModalProps> = ({
   cancelText = 'Cancel'
 }) => {
   const [newName, setNewName] = useState(currentName);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const titleId = useId();
+  const errorId = useId();
 
-  // Reset the input when modal opens/closes or currentName changes
-  useEffect(() => {
-    if (isOpen) {
-      setNewName(currentName);
-      // Focus the input after a short delay to ensure modal is rendered
-      setTimeout(() => {
-        if (inputRef.current) {
-          inputRef.current.focus();
-          inputRef.current.select();
-        }
-      }, 100);
-    }
+  useLayoutEffect(() => {
+    if (isOpen) setNewName(currentName);
   }, [isOpen, currentName]);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!isOpen || !dialog) return;
+
+    const opener = document.activeElement;
+    dialog.showModal();
+    inputRef.current?.focus();
+    inputRef.current?.select();
+
+    return () => {
+      dialog.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -57,39 +65,37 @@ const RenameModal: React.FC<RenameModalProps> = ({
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      onClose();
-    }
-  };
-
   const isValid = newName.trim().length > 0;
   const hasChanged = newName.trim() !== currentName;
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      className="fixed inset-0 h-full max-h-none w-full max-w-none overflow-y-auto bg-transparent p-4 text-white backdrop:bg-black/50 backdrop:backdrop-blur-sm open:flex"
       onClick={handleBackdropClick}
-      onKeyDown={handleKeyDown}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
     >
       <div 
-        className="relative w-full max-w-md mx-auto bg-gray-900 rounded-2xl border border-purple-500/20 shadow-2xl transform transition-all duration-300 scale-100"
-        style={{
-          background: 'linear-gradient(135deg, rgba(17, 24, 39, 0.95), rgba(31, 41, 55, 0.95))',
-        }}
+        className="ui-card ui-dialog-panel relative m-auto w-full max-w-md [overflow-wrap:anywhere]"
       >
         {/* Close button */}
         <button
+          type="button"
+          aria-label="Close rename dialog"
           onClick={onClose}
-          className="absolute top-4 right-4 p-2 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-gray-700/50"
+          className="ui-button ui-button--icon ui-button--ghost absolute right-3 top-3"
         >
-          <FontAwesomeIcon icon={faTimes} size="sm" />
+          <FontAwesomeIcon icon={faTimes} size="sm" aria-hidden="true" />
         </button>
 
         {/* Content */}
-        <form onSubmit={handleSubmit} className="p-6">
+        <form onSubmit={handleSubmit}>
           {/* Icon */}
-          <div className="flex items-center justify-center w-16 h-16 mx-auto mb-4 rounded-full bg-gray-800/50">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--ui-raised)]">
             <FontAwesomeIcon 
               icon={faEdit} 
               className="text-2xl text-purple-400"
@@ -97,7 +103,7 @@ const RenameModal: React.FC<RenameModalProps> = ({
           </div>
 
           {/* Title */}
-          <h3 className="text-xl font-semibold text-white text-center mb-2">
+          <h3 id={titleId} className="ui-title mb-4 text-center">
             {title}
           </h3>
 
@@ -109,7 +115,10 @@ const RenameModal: React.FC<RenameModalProps> = ({
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               placeholder={placeholder}
-              className="w-full px-4 py-3 bg-gray-800/50 border border-gray-600/50 rounded-xl text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all duration-200"
+              aria-label={placeholder}
+              aria-invalid={!isValid}
+              aria-describedby={!isValid ? errorId : undefined}
+              className="ui-input"
               maxLength={100}
             />
             <div className="flex justify-between items-center mt-2">
@@ -117,7 +126,7 @@ const RenameModal: React.FC<RenameModalProps> = ({
                 {newName.length}/100 characters
               </span>
               {!isValid && (
-                <span className="text-xs text-red-400">
+                <span id={errorId} className="ui-field-error">
                   Name cannot be empty
                 </span>
               )}
@@ -125,25 +134,25 @@ const RenameModal: React.FC<RenameModalProps> = ({
           </div>
 
           {/* Buttons */}
-          <div className="flex gap-3">
+          <div className="ui-dialog-actions">
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 px-4 py-3 text-gray-300 bg-gray-700/50 hover:bg-gray-600/50 rounded-xl transition-all duration-200 font-medium border border-gray-600/50 hover:border-gray-500/50"
+              className="ui-button ui-button--secondary"
             >
               {cancelText}
             </button>
             <button
               type="submit"
               disabled={!isValid || !hasChanged}
-              className="flex-1 px-4 py-3 text-white bg-purple-600 hover:bg-purple-700 disabled:bg-gray-600 disabled:cursor-not-allowed rounded-xl transition-all duration-200 font-medium focus:outline-none focus:ring-2 focus:ring-purple-500 focus:ring-offset-2 focus:ring-offset-gray-900"
+              className="ui-button ui-button--primary"
             >
               {confirmText}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
   );
 };
 

@@ -2907,7 +2907,8 @@
 
 
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useId } from "react";
+import { useTranslation } from "react-i18next";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCopy, faVolumeHigh, faPause, faPlay, faStop ,faFolderOpen, faMusic, faDownload} from "@fortawesome/free-solid-svg-icons";
 import uniguru from "../assets/uni-logo.png";
@@ -2916,9 +2917,10 @@ import guruLogo from "../assets/guru.png";
 import SafeImage from "./SafeImage";
 
 import EnhancedChatInput from "./EnhancedChatInput";
-import LoadingSpinner from "./LoadingSpinner";
+import type { IconDefinition } from "@fortawesome/free-solid-svg-icons";
+import ConversationText from "./ConversationText";
+import "./Conversation.css";
 import ChunkSidebar from "./ChunkSidebar";
-import { MarkdownRenderer } from "./MarkdownRenderer";
 import toast from "react-hot-toast";
 import { useAuth } from "../context/AuthContext";
 import { useChat } from "../context/ChatContext";
@@ -2945,10 +2947,17 @@ interface FileAttachment {
   preview?: string;
 }
 
+function ConversationAction({ icon, label, onClick }: { icon: IconDefinition; label: string; onClick: () => void }) {
+  return <button type="button" className="conversation-icon-action" aria-label={label} title={label} onClick={onClick}>
+    <FontAwesomeIcon icon={icon} aria-hidden="true" />
+  </button>;
+}
+
 const ChatContainer: React.FC = () => {
   const { user } = useAuth();
   const { currentChatId, registerChat } = useChat();
-  const { selectedGuru } = useGuru();
+  const { selectedGuru, gurus } = useGuru();
+  const { t } = useTranslation();
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [message, setMessage] = useState<string>("");
@@ -2959,6 +2968,11 @@ const ChatContainer: React.FC = () => {
   const [playingMessageIndex, setPlayingMessageIndex] = useState<number | null>(null);
   // Sidebar state
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sourceMessageIndex, setSourceMessageIndex] = useState<number | null>(null);
+  const [historyStatus, setHistoryStatus] = useState<{ id: string; state: "loading" | "error" } | null>(null);
+  const activeHistoryStatus = historyStatus?.id === currentChatId ? historyStatus.state : null;
+  const sourceSidebarId = useId();
+  const sourceTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [sidebarChunks, setSidebarChunks] = useState<Array<{ index: number; file: string; score: number; content: string }>>([]);
   const [selectedChunk, setSelectedChunk] = useState<{ index: number; file: string; score: number; content: string } | null>(null);
   // Audio state
@@ -2972,7 +2986,7 @@ const ChatContainer: React.FC = () => {
 
   const scrollToBottom = () => {
     if (messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
+      messagesEndRef.current.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     }
   };
 
@@ -3016,12 +3030,14 @@ const ChatContainer: React.FC = () => {
 
   // Load chat history when current chat changes
   useEffect(() => {
+    let relevant = true;
     const loadChatHistory = async () => {
       if (currentChatId) {
         if (skipNextHistoryLoadRef.current === currentChatId) {
           skipNextHistoryLoadRef.current = null;
           return;
         }
+        setHistoryStatus({ id: currentChatId, state: "loading" });
         try {
           console.log(`Loading chat history for chat ID: ${currentChatId}`);
           const response = await getChatSessionById(currentChatId);
@@ -3041,6 +3057,7 @@ const ChatContainer: React.FC = () => {
             metadata: msg.metadata || undefined
           }));
           setMessages(formattedMessages);
+          if (relevant) setHistoryStatus(null);
           console.log(`Loaded ${formattedMessages.length} messages for chat ${currentChatId}`);
 
           if (formattedMessages.length > 0) {
@@ -3050,6 +3067,7 @@ const ChatContainer: React.FC = () => {
             });
           }
         } catch (error) {
+          if (relevant) setHistoryStatus({ id: currentChatId, state: 'error' });
           console.error('Error loading chat history:', error);
           toast.error("Failed to load chat history", {
             duration: 2000,
@@ -3064,6 +3082,7 @@ const ChatContainer: React.FC = () => {
     };
 
     loadChatHistory();
+    return () => { relevant = false; };
   }, [currentChatId]);
 
   const handleSendMessage = async () => {
@@ -3582,10 +3601,6 @@ const ChatContainer: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [sidebarOpen]);
 
-  const renderFormattedBotText = (rawText: string) => {
-    return <MarkdownRenderer content={rawText} />;
-  };
-
   const isDiagnosticsDebugEnabled = (): boolean => {
     if (import.meta.env.VITE_UNIGURU_DEBUG_DIAGNOSTICS === "true") {
       return true;
@@ -3604,7 +3619,7 @@ const ChatContainer: React.FC = () => {
 
   const renderGovernancePanel = (metadata?: Record<string, any>) => {
     if (!isDiagnosticsDebugEnabled() || !metadata?.trace_id) return null;
-    const confidence = Number(metadata.confidence_breakdown?.overall || 0);
+    const confidence = Number(metadata.confidence_breakdown?.overall ?? NaN);
     const contradictions = metadata.consensus_analysis?.contradictions || [];
     const acceptedCount = Array.isArray(metadata.matched_signals) ? metadata.matched_signals.length : 0;
     const rejectedCount = Array.isArray(metadata.rejected_signals) ? metadata.rejected_signals.length : 0;
@@ -3614,12 +3629,13 @@ const ChatContainer: React.FC = () => {
     const downstreamStatus = metadata.downstream_execution?.status || "UNKNOWN";
 
     return (
-      <div className="mt-3 w-full rounded-md border border-cyan-400/20 bg-slate-950/70 p-3 text-xs text-gray-200">
+      <details className="conversation-provenance">
+        <summary>Response details</summary>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div>
             <div className="text-gray-400">Confidence</div>
             <div className={confidence >= 0.6 ? "text-emerald-300 font-semibold" : "text-amber-300 font-semibold"}>
-              {(confidence * 100).toFixed(1)}%
+              {Number.isFinite(confidence) ? (confidence * 100).toFixed(1) + "%" : "Not reported"}
             </div>
           </div>
           <div>
@@ -3673,307 +3689,187 @@ const ChatContainer: React.FC = () => {
             </div>
           </div>
         )}
-      </div>
+      </details>
     );
   };
 
   return (
     <div
-      className="chat-container flex flex-col text-white transition-all duration-300 relative overflow-hidden"
+      className="chat-container conversation-shell relative overflow-hidden"
       style={{
         width: "100%",
       }}
     >
-
-      {/* Audio Status Indicator */}
       {isPlaying && (
-        <div className="w-full flex justify-center px-3 sm:px-4 pb-3 flex-shrink-0">
-          <div className="max-w-sm w-full bg-green-500/10 backdrop-blur-sm rounded-lg p-3 border border-green-400/20">
-            <div className="flex items-center justify-center gap-3">
-              <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
-              <span className="text-green-300 text-sm">Audio playing...</span>
-              <div className="flex items-center space-x-2">
-                <FontAwesomeIcon
-                  icon={window.speechSynthesis?.paused ? faPlay : faPause}
-                  className="text-green-400 hover:text-green-300 cursor-pointer transition-colors text-sm"
-                  onClick={() => {
-                    if (playingMessageIndex !== null) {
-                      const message = messages[playingMessageIndex];
-                      if (message) {
-                        handleTextToSpeech(message.text, playingMessageIndex);
-                      }
-                    }
-                  }}
-                  title={window.speechSynthesis?.paused ? "Resume audio" : "Pause audio"}
-                />
-                <FontAwesomeIcon
-                  icon={faStop}
-                  className="text-red-400 hover:text-red-300 cursor-pointer transition-colors text-sm"
-                  onClick={handleStopAudio}
-                  title="Stop audio"
-                />
-              </div>
-            </div>
-          </div>
+        <div className="conversation-audio">
+          <span role="status">Read aloud active</span>
+          <ConversationAction icon={window.speechSynthesis?.paused ? faPlay : faPause}
+            label={window.speechSynthesis?.paused ? "Resume audio" : "Pause audio"}
+            onClick={() => {
+              if (playingMessageIndex !== null) {
+                const message = messages[playingMessageIndex];
+                if (message) handleTextToSpeech(message.text, playingMessageIndex);
+              }
+            }}
+          />
+          <ConversationAction icon={faStop} label="Stop audio" onClick={handleStopAudio} />
         </div>
       )}
 
       {/* Chat messages */}
       <div
         ref={messagesContainerRef}
-        className={`chat-messages-area flex-1 w-full max-w-5xl flex px-3 sm:px-6 pt-3 pb-6 chat-messages-container mx-auto ${
-          messages.length > 0 ? 'flex-col gap-4 sm:gap-5' : 'items-center justify-center lg:min-h-[60vh]'
-        }`}
-        style={{
-          minHeight: 0,
-          overflowY: 'auto',
-          overflowX: 'hidden',
-          scrollbarGutter: 'stable',
-          position: 'relative',
-        }}
+        className="chat-messages-area chat-messages-container conversation-log"
+        data-populated={messages.length > 0}
+        aria-label="Conversation messages"
       >
-        {messages.length > 0 ? (
-          messages.map((msg, index) => (
-            <div
-              key={index}
-              className={`uniguru-msg-enter flex items-start ${
-                msg.sender === "user" ? "justify-end" : "justify-start"
-              }`}
-              style={{ width: "100%" }}
-            >
-              {msg.sender === "bot" && (
-                <img
-                  src={uniguru}
-                  alt="UniGuru Assistant"
-                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full mr-2.5 sm:mr-3.5 mt-1 flex-shrink-0 ring-1 ring-purple-400/30 shadow-md"
+        {activeHistoryStatus === "loading" ? (
+          <div className="conversation-state" role="status">Loading conversation history…</div>
+        ) : activeHistoryStatus === "error" && messages.length === 0 ? (
+          <div className="conversation-state conversation-state--error" role="status">
+            <strong>Conversation history could not be loaded.</strong>
+            <span>Select another chat or start a new conversation.</span>
+          </div>
+        ) : messages.length > 0 ? (
+          messages.map((msg, index) => {
+            const isGuru = msg.sender === "bot";
+            const timestamp = msg.timestamp && Number.isFinite(msg.timestamp.getTime()) ? msg.timestamp : null;
+            return (
+              <article key={index} className={`conversation-turn conversation-turn--${isGuru ? "guru" : "user"}`}>
+                <SafeImage
+                  src={isGuru ? uniguru : userimage}
+                  alt=""
+                  fallbackType={isGuru ? "guru" : "user"}
+                  className="conversation-avatar"
                 />
-              )}
-              <div
-                className={`relative min-w-0 ${
-                  msg.sender === "user"
-                    ? "uniguru-user-bubble text-slate-50 rounded-2xl rounded-br-sm px-4 py-2.5 sm:px-5 sm:py-3 max-w-[85%] sm:max-w-[75%] text-[14.5px] sm:text-[15.5px] leading-relaxed"
-                    : msg.isLoading
-                    ? "uniguru-bot-surface text-slate-100 rounded-2xl rounded-tl-sm px-4 py-3 flex items-center"
-                    : "uniguru-bot-surface text-slate-100 rounded-2xl rounded-tl-sm px-4 py-3 sm:px-6 sm:py-4 max-w-[90%] sm:max-w-[85%] flex flex-col"
-                }`}
-                style={{
-                  wordWrap: "break-word",
-                  overflowWrap: "break-word",
-                }}
-              >
-                {msg.isLoading ? (
-                  <div className="flex items-center space-x-3">
-                    <LoadingSpinner size="small" variant="dots" />
-                    <span className="text-purple-200 text-sm">Guru is thinking...</span>
-                  </div>
-                ) : (
-                  <div className={msg.sender === "bot" ? "w-full min-w-0" : "whitespace-pre-wrap"}>
-                    {msg.sender === "bot" ? renderFormattedBotText(msg.text) : msg.text}
-                    {msg.sender === "bot" && renderGovernancePanel(msg.metadata)}
-                  </div>
-                )}
-                {msg.sender === "bot" && !msg.isLoading && (
-                  <div className="mt-3 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
+                <div className="conversation-turn-body">
+                  <header className="conversation-turn-meta">
+                    <strong>{isGuru ? selectedGuru?.name || "Guru" : "You"}</strong>
+                    {timestamp && <time dateTime={timestamp.toISOString()} title={timestamp.toLocaleString()}>
+                      {timestamp.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+                    </time>}
+                  </header>
+                  {msg.isLoading ? (
+                    <div className="conversation-pending" role="status"><span aria-hidden="true" />Waiting for Guru’s response…</div>
+                  ) : isGuru ? (
+                    <>
+                      <ConversationText text={msg.text} />
+                      {renderGovernancePanel(msg.metadata)}
+                    </>
+                  ) : <p className="conversation-user-text">{msg.text}</p>}
+                  {isGuru && !msg.isLoading && (
+                    <div className="conversation-actions" role="group" aria-label="Response actions">
                       {isPlaying && playingMessageIndex === index ? (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => handleTextToSpeech(msg.text, index)}
-                            className="uniguru-action-btn text-purple-300"
-                            title={window.speechSynthesis?.paused ? "Resume audio" : "Pause audio"}
-                            aria-label={window.speechSynthesis?.paused ? "Resume audio" : "Pause audio"}
-                          >
-                            <FontAwesomeIcon icon={window.speechSynthesis?.paused ? faPlay : faPause} className="text-xs sm:text-sm" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleStopAudio}
-                            className="uniguru-action-btn text-red-300"
-                            title="Stop audio"
-                            aria-label="Stop audio"
-                          >
-                            <FontAwesomeIcon icon={faStop} className="text-xs sm:text-sm" />
-                          </button>
+                          <ConversationAction icon={window.speechSynthesis?.paused ? faPlay : faPause}
+                            label={window.speechSynthesis?.paused ? "Resume read aloud" : "Pause read aloud"}
+                            onClick={() => handleTextToSpeech(msg.text, index)} />
+                          <ConversationAction icon={faStop} label="Stop read aloud" onClick={handleStopAudio} />
                         </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleTextToSpeech(msg.text, index)}
-                          className="uniguru-action-btn"
-                          title="Read aloud"
-                          aria-label="Read aloud"
-                        >
-                          <FontAwesomeIcon icon={faVolumeHigh} className="text-xs sm:text-sm" />
+                      ) : <ConversationAction icon={faVolumeHigh} label="Read aloud" onClick={() => handleTextToSpeech(msg.text, index)} />}
+                      <ConversationAction icon={faCopy} label="Copy message" onClick={() => handleCopyMessage(msg.text)} />
+                      {msg.vaani_audio?.audio_url && (
+                        <>
+                          <ConversationAction icon={playingAudioIndex === index ? faPause : faMusic}
+                            label={playingAudioIndex === index ? "Pause Vaani audio" : "Play Vaani audio"}
+                            onClick={() => handlePlayVaaniAudio(msg.vaani_audio!.audio_url!, index)} />
+                          <ConversationAction icon={faDownload} label="Download Vaani audio"
+                            onClick={() => handleDownloadVaaniAudio(msg.vaani_audio!.audio_url!, index)} />
+                        </>
+                      )}
+                      {Array.isArray(msg.retrieved_chunks) && msg.retrieved_chunks.length > 0 && (
+                        <button type="button" className="conversation-citation" aria-controls={sourceSidebarId}
+                          aria-expanded={sidebarOpen && sourceMessageIndex === index}
+                          aria-label={`View ${msg.retrieved_chunks.length} source excerpts`}
+                          onClick={(event) => {
+                            sourceTriggerRef.current = event.currentTarget;
+                            setSourceMessageIndex(index);
+                            setSidebarChunks(msg.retrieved_chunks || []);
+                            setSidebarOpen(true);
+                            setSelectedChunk(null);
+                          }}>
+                          <FontAwesomeIcon icon={faFolderOpen} aria-hidden="true" />
+                          Sources <span>{msg.retrieved_chunks.length}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleCopyMessage(msg.text)}
-                        className="uniguru-action-btn"
-                        title="Copy response"
-                        aria-label="Copy response"
-                      >
-                        <FontAwesomeIcon icon={faCopy} className="text-xs sm:text-sm" />
-                      </button>
-                      {msg.vaani_audio && msg.vaani_audio.audio_url && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handlePlayVaaniAudio(msg.vaani_audio!.audio_url!, index)}
-                            className="uniguru-action-btn"
-                            title={playingAudioIndex === index ? "Pause Vaani audio" : "Play Vaani audio"}
-                            aria-label={playingAudioIndex === index ? "Pause Vaani audio" : "Play Vaani audio"}
-                          >
-                            <FontAwesomeIcon icon={playingAudioIndex === index ? faPause : faMusic} className="text-xs sm:text-sm" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadVaaniAudio(msg.vaani_audio!.audio_url!, index)}
-                            className="uniguru-action-btn"
-                            title="Download Vaani audio"
-                            aria-label="Download Vaani audio"
-                          >
-                            <FontAwesomeIcon icon={faDownload} className="text-xs sm:text-sm" />
-                          </button>
-                        </>
-                      )}
                     </div>
-                  </div>
-                )}
-                {msg.sender === "bot" && !msg.isLoading && Array.isArray(msg.metadata?.structured_citations) && msg.metadata.structured_citations.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 justify-start">
-                    {msg.metadata.structured_citations.map((cit: any, cIdx: number) => (
-                      <span
-                        key={cIdx}
-                        className="inline-flex items-center px-2 py-0.5 rounded text-xs bg-teal-900/40 text-teal-200 border border-teal-700/50"
-                        title={cit.heading_context || cit.section || cit.source}
-                      >
-                        {cit.source}
-                        {cit.slide_number ? ` · Slide ${cit.slide_number}` : cit.page ? ` · p.${cit.page}` : ""}
-                        {cit.sheet_name ? ` · ${cit.sheet_name}` : ""}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              {msg.sender === "bot" && !msg.isLoading && Array.isArray(msg.retrieved_chunks) && msg.retrieved_chunks.length > 0 && (
-                <div
-                  className="mt-2 flex items-center justify-center cursor-pointer"
-                  onClick={() => {
-                    setSidebarChunks(msg.retrieved_chunks || []);
-                    setSidebarOpen(true);
-                    setSelectedChunk(null); // Reset selected chunk when opening sidebar
-                  }}
-                  title={`View ${msg.retrieved_chunks.length} searched chunks`}
-                >
-                  <FontAwesomeIcon
-                    icon={faFolderOpen}
-                    className="text-transparent bg-gradient-to-r from-teal-500 to-cyan-500 bg-clip-text hover:from-teal-400 hover:to-cyan-400 transition-colors"
-                    style={{ fontSize: window.innerWidth < 640 ? '20px' : '24px' }}
-                  />
-                 <span className="text-teal-400 font-semibold text-sm ml-2 flex items-center">
-                  Researched on {msg.retrieved_chunks.length} chunks
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    className="ml-1 h-4 w-4 text-teal-400"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16z"
-                    />
-                  </svg>
-                </span>    </div>
-              )}
-
-              </div>
-              {msg.sender === "user" && (
-                <SafeImage
-                  src={userimage}
-                  alt="User"
-                  fallbackType="user"
-                  className="w-6 h-6 sm:w-8 sm:h-8 rounded-full ml-2 sm:ml-3 flex-shrink-0"
-                />
-              )}
-            </div>
-          ))
-        ) : (
-          <>
-            {!selectedGuru ? (
-              <div></div>
-            ) : (
-              <div className="text-center">
-                <div className="w-16 h-16 mx-auto mb-4 bg-gradient-to-r from-purple-500/30 to-blue-500/30 rounded-full flex items-center justify-center border border-purple-400/20">
-                  <SafeImage src={guruLogo} alt="" fallbackType="guru" className="w-8 h-8" />
+                  )}
                 </div>
-                <p className="text-gray-400 text-sm sm:text-base">Ready to chat with {selectedGuru.name}!</p>
-                <p className="text-gray-500 text-xs sm:text-sm mt-2">Expert in: {selectedGuru.subject}</p>
-              </div>
+              </article>
+            );
+          })
+        ) : (
+          <div className="workspace-empty">
+            <span className="workspace-icon workspace-icon--large"><img src={guruLogo} alt="" /></span>
+            {selectedGuru ? (
+              <>
+                <h2>{t(currentChatId ? "workspace.noMessages" : "workspace.startConversation")}</h2>
+                <p>{t("workspace.conversationPrompt", { guru: selectedGuru.name })}</p>
+                <button type="button" className="ui-button ui-button--primary"
+                  onClick={() => textareaRef.current?.focus()}>
+                  {t("workspace.writeMessage")}
+                </button>
+              </>
+            ) : (
+              <>
+                <h2>{t(gurus.length ? "workspace.chooseGuru" : "workspace.firstGuru")}</h2>
+                <p>{t(gurus.length ? "workspace.chooseGuruHelp" : "workspace.firstGuruHelp")}</p>
+                <div className="workspace-empty-actions">
+                  {gurus.length > 0 && (
+                    <button type="button" className="ui-button ui-button--primary"
+                      onClick={() => window.dispatchEvent(new CustomEvent("open-guru-select"))}>
+                      {t("workspace.chooseGuru")}
+                    </button>
+                  )}
+                  <button type="button" className={`ui-button ${gurus.length ? "ui-button--outline" : "ui-button--primary"}`}
+                    onClick={() => window.dispatchEvent(new CustomEvent("open-guru-create"))}>
+                    {t("createGuru")}
+                  </button>
+                  <button type="button" className="ui-button ui-button--ghost"
+                    onClick={() => window.dispatchEvent(new CustomEvent("restart-guru-onboarding"))}>
+                    {t("workspace.guruGuide")}
+                  </button>
+                </div>
+              </>
             )}
-          </>
+          </div>
         )}
         <div ref={messagesEndRef} />
-        <ChunkSidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} chunks={sidebarChunks} selectedChunk={selectedChunk} setSelectedChunk={setSelectedChunk} />
+        <ChunkSidebar
+          id={sourceSidebarId}
+          open={sidebarOpen}
+          onClose={() => {
+            setSidebarOpen(false);
+            sourceTriggerRef.current?.focus();
+          }}
+          chunks={sidebarChunks}
+          selectedChunk={selectedChunk}
+          setSelectedChunk={setSelectedChunk}
+        />
       </div>
 
       {/* Floating Glassmorphism Input Area */}
       {selectedGuru ? (
-        <div className="chat-input-area flex-shrink-0 w-full pt-2 pb-3 sm:pb-5 bg-gradient-to-t from-black/35 via-black/15 to-transparent">
-          <div className="w-full max-w-5xl mx-auto px-3 sm:px-6">
+        <div className="chat-input-area conversation-compose-dock">
+          <div className="conversation-compose-width">
             <EnhancedChatInput
               message={message}
               setMessage={setMessage}
               onSendMessage={handleSendMessage}
               onKeyDown={handleKeyDown}
+              isSending={isLoading}
+              sendDisabled={!user}
               textareaRef={textareaRef}
               onFileUpload={handleFileUpload}
               attachments={attachments}
               onRemoveAttachment={handleRemoveAttachment}
             />
           </div>
-          <div className="text-center text-gray-400/90 mt-2 text-[10px] xs:text-xs px-4">
+          <div className="conversation-disclaimer">
             Guru can make mistakes. Check important info.
           </div>
         </div>
-      ) : (
-        <div className="chat-input-area flex-shrink-0 w-full pt-3 pb-4 fixed inset-0 flex items-center justify-center pointer-events-none">
-          <div className="w-full max-w-3xl mx-auto px-4 sm:px-8 pointer-events-auto">
-            <div className="bg-gradient-to-br from-white/10 via-white/5 to-transparent backdrop-blur-xl rounded-3xl border border-white/20 p-12 sm:p-16 text-center shadow-2xl shadow-black/20 transform hover:scale-105 transition-all duration-300">
-              <div className="flex items-center justify-center gap-3 mb-6">
-                <div className="w-12 h-12 bg-gradient-to-r from-purple-500 to-blue-500 rounded-full flex items-center justify-center shadow-lg">
-                  <SafeImage src={guruLogo} alt="" fallbackType="guru" className="w-7 h-7" />
-                </div>
-                <h4 className="text-white font-semibold text-lg sm:text-xl bg-gradient-to-r from-white to-gray-300 bg-clip-text text-transparent">No guru selected</h4>
-              </div>
-              <p className="text-gray-300 text-sm sm:text-base mb-8 leading-relaxed">
-                Create or select a guru to start chatting.
-              </p>
-              <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-                <button
-                  onClick={() => {
-                    window.dispatchEvent(new CustomEvent('open-guru-create'));
-                  }}
-                  className="w-full sm:w-auto px-8 py-3 rounded-xl bg-gradient-to-r from-purple-600 via-purple-500 to-blue-600 hover:from-purple-500 hover:via-purple-400 hover:to-blue-500 text-white text-sm font-semibold shadow-xl shadow-purple-500/30 transform hover:scale-105 hover:-translate-y-1 transition-all duration-300 border border-purple-400/30"
-                >
-                  Create Guru
-                </button>
-                <button
-                  onClick={() => {
-                    window.dispatchEvent(new CustomEvent('restart-guru-onboarding'));
-                  }}
-                  className="w-full sm:w-auto px-8 py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 hover:border-white/30 text-white text-sm font-semibold backdrop-blur-sm transform hover:scale-105 hover:-translate-y-1 transition-all duration-300 shadow-lg"
-                >
-                  How to Guru?
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      ) : null}
     </div>
   );
 };

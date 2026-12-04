@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import React, { useState, useEffect, useId, useRef } from "react";
+import { Link, matchPath, useLocation, useNavigate } from "react-router-dom";
 import uniguru from "../assets/uni-logo.png";
 import userimage from "../assets/userimage.png";
 import guruLogo from "../assets/guru.png";
@@ -9,6 +9,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faTimes,
   faBars,
+  faComments,
   faSignOutAlt,
   faSignInAlt,
   faInfoCircle,
@@ -17,8 +18,10 @@ import {
   faUserPlus,
   faChevronLeft,
   faChevronRight,
+  faTools,
 } from "@fortawesome/free-solid-svg-icons";
 import BubblyButton from "./BubblyButton";
+import ConfirmationModal from "./ConfirmationModal";
 import { useGuru } from "../context/GuruContext";
 import { useChat } from "../context/ChatContext";
 import { useAuth } from "../context/AuthContext";
@@ -43,6 +46,7 @@ const Navbar: React.FC<NavbarProps> = ({
   isCreatingChat
 }) => {
   const location = useLocation();
+  const isChatPage = Boolean(matchPath("/chatpage", location.pathname));
   const navigate = useNavigate();
   const { user, isLoggedIn } = useAuth();
   const { t } = useTranslation();
@@ -106,7 +110,7 @@ const Navbar: React.FC<NavbarProps> = ({
     { emoji: '🎯', name: 'Interview Prep Coach', subject: 'Interview Prep (Behavioral & Technical)', description: 'Practices common questions, provides behavioral frameworks, and offers feedback.', tagline: 'Mock questions and feedback' },
     { emoji: '🧪', name: 'Chemistry Tutor', subject: 'Chemistry (Organic, Inorganic, Physical)', description: 'Breaks down reactions and mechanisms, builds chemical intuition with examples.', tagline: 'Reactions, mechanisms, and intuition' },
     { emoji: '🏛️', name: 'History Guide', subject: 'History (World, Modern)', description: 'Explains timelines, causes, and consequences with memorable summaries.', tagline: 'Timelines and cause/effect' },
-    { emoji: '��', name: 'Business Strategy Advisor', subject: 'Business/Strategy (Case Studies)', description: 'Uses structured thinking, hypotheses, and classic frameworks to solve cases.', tagline: 'MECE, hypotheses, and frameworks' },
+    { emoji: '💼', name: 'Business Strategy Advisor', subject: 'Business/Strategy (Case Studies)', description: 'Uses structured thinking, hypotheses, and classic frameworks to solve cases.', tagline: 'MECE, hypotheses, and frameworks' },
   ];
 
   // Horizontal scrolling ref for mobile presets carousel
@@ -138,6 +142,7 @@ const Navbar: React.FC<NavbarProps> = ({
   const userRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const mobileMenuId = useId();
   const langRef = useRef<HTMLDivElement>(null);
   const guruRef = useRef<HTMLDivElement>(null);
 
@@ -211,8 +216,6 @@ const Navbar: React.FC<NavbarProps> = ({
     if (confirmAction) {
       confirmAction.action();
     }
-    setShowConfirmModal(false);
-    setConfirmAction(null);
   };
 
   const handleCancelDelete = () => {
@@ -231,7 +234,7 @@ const Navbar: React.FC<NavbarProps> = ({
       }
 
       // Close mobile menu if clicking outside the menu area AND not on the toggle button
-      if (mobileMenuOpen && mobileMenuRef.current && !mobileMenuRef.current.contains(target)) {
+      if (mobileMenuOpen && !showConfirmModal && mobileMenuRef.current && !mobileMenuRef.current.contains(target)) {
         // Check if the click is on the mobile menu button or its children
         if (mobileMenuButtonRef.current && !mobileMenuButtonRef.current.contains(target)) {
           setMobileMenuOpen(false);
@@ -245,7 +248,23 @@ const Navbar: React.FC<NavbarProps> = ({
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("touchstart", handleClickOutside);
     };
-  }, [userDropdownOpen, mobileMenuOpen]);
+  }, [userDropdownOpen, mobileMenuOpen, showConfirmModal]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen || showConfirmModal) return;
+
+    const handleEscape = (event: KeyboardEvent) => {
+      const trigger = mobileMenuButtonRef.current;
+      if (event.key !== "Escape" || event.defaultPrevented || !trigger?.getClientRects().length) return;
+
+      event.preventDefault();
+      setMobileMenuOpen(false);
+      trigger.focus();
+    };
+
+    document.addEventListener("keydown", handleEscape);
+    return () => document.removeEventListener("keydown", handleEscape);
+  }, [mobileMenuOpen, showConfirmModal]);
 
   // Close language and guru dropdowns on outside click or Escape
   useEffect(() => {
@@ -277,51 +296,61 @@ const Navbar: React.FC<NavbarProps> = ({
   // Listen for Create Guru trigger from chat area (mobile)
   useEffect(() => {
     const onOpenGuruCreate = (_e: Event) => {
-      if (location.pathname === "/chatpage") {
+      if (isChatPage && mobileMenuButtonRef.current?.getClientRects().length) {
         setMobileMenuOpen(true);
         setActiveSection('gurus');
         setShowCreateForm(true);
       }
     };
+    const onOpenGuruSelect = () => {
+      const trigger = mobileMenuButtonRef.current;
+      if (!isChatPage || !trigger?.getClientRects().length) return;
+      setActiveSection('gurus');
+      setMobileMenuOpen(true);
+      trigger.focus();
+    };
+    window.addEventListener('open-guru-select', onOpenGuruSelect);
     window.addEventListener('open-guru-create' as any, onOpenGuruCreate as EventListener);
     return () => {
       window.removeEventListener('open-guru-create' as any, onOpenGuruCreate as EventListener);
+      window.removeEventListener('open-guru-select', onOpenGuruSelect);
     };
-  }, [location.pathname]);
+  }, [isChatPage]);
 
   const isHomePage = location.pathname === "/";
-  const isChatPage = location.pathname === "/chatpage";
+  const isAboutPage = Boolean(matchPath("/about", location.pathname));
+  const isPublicPage = isHomePage || isAboutPage || ["/login", "/signup"].includes(location.pathname);
+  const compactNavClass = isChatPage ? "lg:hidden" : "md:hidden";
+  const currentLanguage = i18n.resolvedLanguage || i18n.language;
+  const visibleChats = isChatPage && mobileMenuOpen && activeSection === 'chats' && selectedGuru
+    ? getChatsByGuru(selectedGuru.id) : [];
 
   
   return (
     <>
       {/* Main Navbar */}
-      <nav className="fixed top-0 left-0 right-0 z-50 bg-black/30 backdrop-blur-xl border-b border-white/10">
-        <div className="w-full px-6">
+      <nav className="ui-nav fixed inset-x-0 top-0 z-50" data-workspace-nav={isChatPage || undefined}>
+        <div className="w-full px-4 sm:px-6">
           <div className="flex items-center justify-between h-16">
 
             {/* Logo Section - Extreme Left */}
-            <div
-              className="flex items-center space-x-3 cursor-pointer group"
-              onClick={() => navigate("/")}
+            <Link
+              to="/"
+              aria-current={isHomePage ? "page" : undefined}
+              className="group flex min-w-0 items-center space-x-3 rounded-lg"
             >
               <img
                 src={uniguru}
-                alt="UniGuru Logo"
-                className="w-10 h-10 sm:w-12 sm:h-12 object-contain group-hover:scale-105 transition-transform duration-200"
+                alt=""
+                className="h-10 w-10 shrink-0 object-contain motion-safe:transition-transform motion-safe:group-hover:scale-105 sm:h-12 sm:w-12"
               />
-              <h1 className="text-xl sm:text-2xl font-bold bg-clip-text text-transparent"
-                  style={{
-                    background: "linear-gradient(135deg, #b18615, #d4a01c, #f7c52d, #d4a01c, #b18615)",
-                    backgroundClip: "text",
-                    WebkitBackgroundClip: "text"
-                  }}>
+              <span className="ui-nav-brand text-xl font-bold sm:text-2xl">
                 UniGuru
-              </h1>
-            </div>
+              </span>
+            </Link>
 
             {/* Desktop Auth Section - Extreme Right */}
-            <div className="hidden md:flex items-center space-x-3 lg:space-x-4">
+            <div className={`hidden ${isChatPage ? "lg:flex" : "md:flex"} items-center space-x-4`}>
               {/* Seamless Borderless Guru Selector (left of Language option) */}
               {selectedGuru && location.pathname.startsWith("/chat") && (
                 <div ref={guruRef} className="relative">
@@ -423,32 +452,37 @@ const Navbar: React.FC<NavbarProps> = ({
                   )}
                 </div>
               )}
-
               {/* Language Dropdown */}
               <div ref={langRef} className="relative">
                 <button
                   onClick={() => setLangMenuOpen((o) => !o)}
-                  className="px-3 py-2 text-sm text-gray-200 hover:text-white hover:bg-gray-800/50 rounded-lg border border-gray-700/50"
+                  aria-expanded={langMenuOpen}
+                  className="ui-button ui-button--outline px-3"
                 >
                   {t('language')}: {i18n.language === 'hi' ? 'हिंदी' : i18n.language === 'mr' ? 'मराठी' : 'English'}
                 </button>
                 {langMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-40 bg-gray-900/95 backdrop-blur-sm border border-gray-700 rounded-lg shadow-xl py-2 z-50">
+                  <div className="ui-nav-popover absolute right-0 z-50 mt-2 w-40 p-1.5">
                     <button
+                      aria-pressed={currentLanguage === 'en'}
                       onClick={() => { i18n.changeLanguage('en'); localStorage.setItem('i18nextLng','en'); setLangMenuOpen(false); }}
-                      className="w-full px-4 py-2 text-left hover:bg-gray-800 text-gray-200"
+                      className="ui-nav-item w-full px-3 py-2 text-left text-sm"
                     >
                       English
                     </button>
                     <button
+                      lang="hi"
+                      aria-pressed={currentLanguage === 'hi'}
                       onClick={() => { i18n.changeLanguage('hi'); localStorage.setItem('i18nextLng','hi'); setLangMenuOpen(false); }}
-                      className="w-full px-4 py-2 text-left hover:bg-gray-800 text-gray-200"
+                      className="ui-nav-item w-full px-3 py-2 text-left text-sm"
                     >
                       हिंदी
                     </button>
                     <button
+                      lang="mr"
+                      aria-pressed={currentLanguage === 'mr'}
                       onClick={() => { i18n.changeLanguage('mr'); localStorage.setItem('i18nextLng','mr'); setLangMenuOpen(false); }}
-                      className="w-full px-4 py-2 text-left hover:bg-gray-800 text-gray-200"
+                      className="ui-nav-item w-full px-3 py-2 text-left text-sm"
                     >
                       मराठी
                     </button>
@@ -490,13 +524,14 @@ const Navbar: React.FC<NavbarProps> = ({
                 </button>
               </div>
               {/* About Link */}
-              <button
-                onClick={() => navigate("/about")}
-                className="flex items-center space-x-2 px-4 py-2 text-white hover:text-yellow-400 transition-colors font-medium"
+              <Link
+                to="/about"
+                aria-current={isAboutPage ? "page" : undefined}
+                className="ui-nav-item flex items-center gap-2 px-3 py-2 text-sm font-medium"
               >
-                <FontAwesomeIcon icon={faInfoCircle} className="text-sm" />
+                <FontAwesomeIcon icon={faInfoCircle} className="text-sm" aria-hidden="true" />
                 <span>{t('about')}</span>
-              </button>
+              </Link>
               {/* Homepage Auth Buttons */}
               {isHomePage && !isLoggedIn && !isChatStarted && (
                 <div className="flex items-center space-x-3">
@@ -520,6 +555,10 @@ const Navbar: React.FC<NavbarProps> = ({
               {/* Chat Page - Only keep essential navbar items */}
               {isChatPage && (
                 <>
+                  <Link to="/tools" className="ui-nav-item flex items-center gap-2 px-3 py-2 text-sm font-medium">
+                    <FontAwesomeIcon icon={faTools} aria-hidden="true" />
+                    Tools
+                  </Link>
                   {/* User Authentication Section */}
                   {isLoggedIn ? (
                     <div ref={userRef} className="relative">
@@ -535,10 +574,10 @@ const Navbar: React.FC<NavbarProps> = ({
                         />
                       </button>
                       {userDropdownOpen && (
-                        <div className="absolute top-full right-0 mt-2 w-48 bg-gray-900/95 backdrop-blur-sm border border-gray-700 rounded-lg shadow-xl py-2">
+                        <div className="ui-nav-popover absolute right-0 top-full mt-2 w-48 p-1.5">
                           <button
                             onClick={onLogout}
-                            className="w-full px-4 py-2 text-left text-red-400 hover:bg-gray-800 transition-colors flex items-center space-x-2"
+                            className="ui-nav-item flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-[var(--ui-error)]"
                           >
                             <FontAwesomeIcon icon={faSignOutAlt} className="text-sm" />
                             <span>{t('logout')}</span>
@@ -561,27 +600,23 @@ const Navbar: React.FC<NavbarProps> = ({
             </div>
 
             {/* Mobile Menu Button */}
-            <div className="md:hidden relative z-50">
+            <div className={`${compactNavClass} relative z-50`}>
               <button
                 ref={mobileMenuButtonRef}
                 onClick={(e) => {
                   e.stopPropagation();
                   setMobileMenuOpen(!mobileMenuOpen);
                 }}
-                className={`p-3 transition-all duration-300 touch-target rounded-xl relative z-50 min-w-[48px] min-h-[48px] flex items-center justify-center border ${
-                  mobileMenuOpen
-                    ? 'text-white bg-gradient-to-br from-purple-600 to-blue-600 border-purple-500/50 shadow-lg shadow-purple-500/25'
-                    : 'text-gray-300 hover:text-white hover:bg-gradient-to-br hover:from-purple-600/20 hover:to-blue-600/20 border-transparent hover:border-purple-500/30'
-                }`}
+                className="ui-button ui-button--icon ui-button--outline touch-target relative z-50 min-h-12 min-w-12"
                 aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+                aria-expanded={mobileMenuOpen}
+                aria-controls={mobileMenuId}
                 type="button"
                 style={{ touchAction: 'manipulation', userSelect: 'none' }}
               >
                 <FontAwesomeIcon
                   icon={mobileMenuOpen ? faTimes : faBars}
-                  className={`text-lg pointer-events-none transition-transform duration-300 ${
-                    mobileMenuOpen ? 'rotate-90' : 'rotate-0'
-                  }`}
+                  className="pointer-events-none text-lg"
                 />
               </button>
             </div>
@@ -589,29 +624,39 @@ const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Mobile Menu */}
-        {mobileMenuOpen && (
-          <div ref={mobileMenuRef} className="md:hidden animate-mobile-slide-down mobile-menu-safe-area">
-            <div className="px-6 py-3 space-y-3 mobile-scroll max-h-[calc(100vh-5rem)] overflow-y-auto">
+        <div
+          id={mobileMenuId}
+          ref={mobileMenuRef}
+          hidden={!mobileMenuOpen}
+          className={`${compactNavClass} ui-nav-panel mobile-menu-safe-area ${isChatPage ? "workspace-drawer" : ""}`}
+        >
+          {mobileMenuOpen && (
+            <div className={`mobile-scroll max-h-[calc(100dvh-5rem)] space-y-3 overflow-y-auto px-4 py-3 sm:px-6 ${isChatPage ? "workspace-drawer-scroll" : ""}`}>
 
               {/* Language Selector - Mobile */}
-              <div className="w-full px-5 py-3 rounded-xl bg-black/20 border border-gray-700 flex items-center justify-between">
+              <div className={`ui-card flex w-full items-center justify-between px-3 py-2 ${isChatPage || isPublicPage ? "flex-wrap gap-2" : ""}`}>
                 <div className="text-sm text-gray-300">{t('language')}</div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
+                    aria-pressed={currentLanguage === 'en'}
                     onClick={() => { i18n.changeLanguage('en'); try { localStorage.setItem('i18nextLng','en'); } catch {} }}
-                    className="px-3 py-1.5 text-sm rounded-lg border border-gray-600 text-gray-200 hover:bg-gray-800"
+                    className="ui-button ui-button--outline px-3"
                   >
                     English
                   </button>
                   <button
+                    lang="hi"
+                    aria-pressed={currentLanguage === 'hi'}
                     onClick={() => { i18n.changeLanguage('hi'); try { localStorage.setItem('i18nextLng','hi'); } catch {} }}
-                    className="px-3 py-1.5 text-sm rounded-lg border border-gray-600 text-gray-200 hover:bg-gray-800"
+                    className="ui-button ui-button--outline px-3"
                   >
                     हिंदी
                   </button>
                   <button
+                    lang="mr"
+                    aria-pressed={currentLanguage === 'mr'}
                     onClick={() => { i18n.changeLanguage('mr'); try { localStorage.setItem('i18nextLng','mr'); } catch {} }}
-                    className="px-3 py-1.5 text-sm rounded-lg border border-gray-600 text-gray-200 hover:bg-gray-800"
+                    className="ui-button ui-button--outline px-3"
                   >
                     मराठी
                   </button>
@@ -623,30 +668,30 @@ const Navbar: React.FC<NavbarProps> = ({
               {/* Chat Page Mobile - Include sidebar content */}
               {isChatPage && (
                 <div className="space-y-4">
-                  {/* Sidebar Navigation Tabs */}
-                  <div className="flex border-b border-gray-700 mb-4">
-                    <button
-                      onClick={() => setActiveSection('gurus')}
-                      className={`flex-1 py-3 px-4 text-sm font-medium transition-all duration-200 flex items-center justify-center ${
-                        activeSection === 'gurus'
-                          ? 'text-purple-300 border-b-2 border-purple-400 bg-purple-400/10'
-                          : 'text-gray-300 hover:text-purple-300 hover:bg-purple-400/5'
-                      }`}
+                  {selectedGuru && onCreateNewChat && (
+                    <BubblyButton
+                      onClick={() => {
+                        onCreateNewChat();
+                        setMobileMenuOpen(false);
+                      }}
+                      variant="primary"
+                      disabled={isCreatingChat}
+                      className="workspace-new-chat w-full"
                     >
-                      <img src={guruLogo} alt="Guru" className="w-4 h-4 mr-2" />
-                      {t('gurus')}
+                      <FontAwesomeIcon icon={faComments} aria-hidden="true" />
+                      {isCreatingChat ? t('creating') : t('newChat')}
+                    </BubblyButton>
+                  )}
+                  <div className="workspace-tabs" role="group" aria-label={t('navigation')}>
+                    <button type="button" onClick={() => setActiveSection('gurus')} aria-pressed={activeSection === 'gurus'}>
+                      <img src={guruLogo} alt="" /> {t('gurus')}
                     </button>
-                    <button
-                      onClick={() => setActiveSection('chats')}
-                      className={`flex-1 py-3 px-4 text-sm font-medium transition-all duration-200 ${
-                        activeSection === 'chats'
-                          ? 'text-purple-300 border-b-2 border-purple-400 bg-purple-400/10'
-                          : 'text-gray-300 hover:text-purple-300 hover:bg-purple-400/5'
-                      }`}
-                    >
-                      <FontAwesomeIcon icon={faBars} className="mr-2 text-sm" />
-                      {t('chats')}
+                    <button type="button" onClick={() => setActiveSection('chats')} aria-pressed={activeSection === 'chats'}>
+                      <FontAwesomeIcon icon={faComments} aria-hidden="true" /> {t('chats')}
                     </button>
+                    <Link to="/tools" onClick={() => setMobileMenuOpen(false)}>
+                      <FontAwesomeIcon icon={faTools} aria-hidden="true" /> {t('workspace.tools')}
+                    </Link>
                   </div>
 
                   {/* Gurus Section */}
@@ -796,37 +841,40 @@ const Navbar: React.FC<NavbarProps> = ({
 
                           {/* Form content */}
                           <div className="space-y-2">
-                            <label className="block text-purple-200 text-xs font-medium">Guru Name *</label>
+                            <label htmlFor={mobileMenuId + "-guru-name"} className="block text-purple-200 text-xs font-medium">Guru Name *</label>
                             {showOnboardingMobile && gurus.length === 0 && (
                               <p className="text-[11px] text-purple-300">Step 2: Give your guru a clear, memorable name.</p>
                             )}
                             <input
                               type="text"
                               placeholder="Enter guru name"
+                              id={mobileMenuId + "-guru-name"}
                               value={guruFormData.name}
                               onChange={(e) => setGuruFormData(prev => ({ ...prev, name: e.target.value }))}
                               className={`w-full px-3 py-2 bg-gray-700 text-white rounded-lg text-sm border border-gray-600 focus:border-purple-400 focus:outline-none ${showOnboardingMobile && gurus.length === 0 ? 'ring-2 ring-purple-400/60' : ''}`}
                             />
 
-                            <label className="block text-purple-200 text-xs font-medium mt-2">Subject/Expertise *</label>
+                            <label htmlFor={mobileMenuId + "-guru-subject"} className="block text-purple-200 text-xs font-medium mt-2">Subject/Expertise *</label>
                             {showOnboardingMobile && gurus.length === 0 && (
                               <p className="text-[11px] text-purple-300">Step 3: Specify the subject or expertise (e.g., Math, Physics, Programming).</p>
                             )}
                             <input
                               type="text"
                               placeholder="e.g., Math, Physics, Programming"
+                              id={mobileMenuId + "-guru-subject"}
                               value={guruFormData.subject}
                               onChange={(e) => setGuruFormData(prev => ({ ...prev, subject: e.target.value }))}
                               className={`w-full px-3 py-2 bg-gray-700 text-white rounded-lg text-sm border border-gray-600 focus:border-purple-400 focus:outline-none ${showOnboardingMobile && gurus.length === 0 ? 'ring-2 ring-purple-400/60' : ''}`}
                             />
 
-                            <label className="block text-purple-200 text-xs font-medium mt-2">Description *</label>
+                            <label htmlFor={mobileMenuId + "-guru-description"} className="block text-purple-200 text-xs font-medium mt-2">Description *</label>
                             {showOnboardingMobile && gurus.length === 0 && (
                               <p className="text-[11px] text-purple-300">Step 4: Describe your guru's style and what it should help with.</p>
                             )}
                             <textarea
                               placeholder="Describe your guru's personality"
                               rows={3}
+                              id={mobileMenuId + "-guru-description"}
                               value={guruFormData.description}
                               onChange={(e) => setGuruFormData(prev => ({ ...prev, description: e.target.value }))}
                               className={`w-full px-3 py-2 bg-gray-700 text-white rounded-lg text-sm border border-gray-600 focus:border-purple-400 focus:outline-none resize-none ${showOnboardingMobile && gurus.length === 0 ? 'ring-2 ring-purple-400/60' : ''}`}
@@ -859,43 +907,36 @@ const Navbar: React.FC<NavbarProps> = ({
                         </div>
                       )}
 
-                      {/* Gurus List */}
-                      <div className="space-y-2 max-h-64 overflow-y-auto">
+                      <div className="workspace-records">
                         {gurus.map((guru) => (
-                          <div
-                            key={guru.id}
-                            onClick={() => {
-                              selectGuru(guru);
-                              setMobileMenuOpen(false);
-                            }}
-                            className={`p-3 rounded-lg cursor-pointer transition-all duration-200 border ${
-                              selectedGuru?.id === guru.id
-                                ? 'bg-purple-400/20 border-purple-400/40 text-purple-200'
-                                : 'bg-gray-800/30 border-gray-700/50 text-gray-300 hover:bg-gray-700/50 hover:border-gray-600/50'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <div className="flex-1 min-w-0">
-                                <h4 className="font-medium text-sm truncate">{guru.name}</h4>
-                                <p className="text-xs opacity-75 truncate">{guru.subject}</p>
-                              </div>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  showDeleteConfirmation('deleteGuru', guru.id, guru.name, () => removeGuru(guru.id));
-                                }}
-                                className="ml-2 text-red-400 hover:text-red-300 transition-colors p-1"
-                              >
-                                <FontAwesomeIcon icon={faTrash} className="text-xs" />
-                              </button>
-                            </div>
+                          <div key={guru.id} className="workspace-record" data-selected={selectedGuru?.id === guru.id}>
+                            <button type="button" className="workspace-record-main"
+                              aria-label={`${t('workspace.chooseGuru')}: ${guru.name}, ${guru.subject}`}
+                              aria-pressed={selectedGuru?.id === guru.id}
+                              onClick={() => {
+                                selectGuru(guru);
+                                setMobileMenuOpen(false);
+                                mobileMenuButtonRef.current?.focus();
+                              }}>
+                              <span className="workspace-icon"><img src={guruLogo} alt="" /></span>
+                              <span className="workspace-record-copy">
+                                <strong>{guru.name}</strong><span>{guru.subject}</span>
+                              </span>
+                            </button>
+                            <button type="button" className="workspace-icon-action workspace-icon-action--danger"
+                              aria-label={`${t('workspace.deleteGuru')}: ${guru.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                showDeleteConfirmation('deleteGuru', guru.id, guru.name, () => removeGuru(guru.id));
+                              }}>
+                              <FontAwesomeIcon icon={faTrash} aria-hidden="true" />
+                            </button>
                           </div>
                         ))}
                         {gurus.length === 0 && (
-                          <div className="text-center py-6 text-gray-400">
-                            <img src={guruLogo} alt="Guru" className="w-8 h-8 mx-auto mb-2 opacity-50" />
-                            <p className="text-sm">No gurus yet</p>
-                            <p className="text-xs">Create your first guru!</p>
+                          <div className="workspace-list-empty">
+                            <strong>{t('workspace.noGurus')}</strong>
+                            <p>{t('workspace.firstGuruHelp')}</p>
                           </div>
                         )}
                       </div>
@@ -905,102 +946,80 @@ const Navbar: React.FC<NavbarProps> = ({
                   {/* Chats Section */}
                   {activeSection === 'chats' && (
                     <div className="space-y-3">
-                      {/* New Chat Button */}
-                      {selectedGuru && onCreateNewChat && (
-                        <BubblyButton
-                          onClick={() => {
-                            onCreateNewChat();
-                            setMobileMenuOpen(false);
-                          }}
-                          variant="primary"
-                          disabled={isCreatingChat}
-                          className="w-full flex items-center justify-center gap-2 py-2 px-3 font-medium text-sm"
-                        >
-
-                          <span>{isCreatingChat ? t('creating') : t('newChat')}</span>
-                        </BubblyButton>
-                      )}
-
-                      {/* Chats List */}
-                      <div className="space-y-2 max-h-64 overflow-y-auto">
-                        {selectedGuru ? (
-                          getChatsByGuru(selectedGuru.id).map((chat) => (
-                            <div
-                              key={chat.id}
-                              className={`p-3 rounded-lg cursor-pointer transition-all duration-200 border ${
-                                currentChatId === chat.id
-                                  ? 'bg-purple-400/20 border-purple-400/40 text-purple-200'
-                                  : 'bg-gray-800/30 border-gray-700/50 text-gray-300 hover:bg-gray-700/50'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <div
-                                  className="flex-1 min-w-0"
+                      <div className="workspace-records">
+                        {selectedGuru && visibleChats.length > 0 ? (
+                          visibleChats.map((chat) => (
+                            <div key={chat.id} className="workspace-record" data-selected={currentChatId === chat.id}>
+                              {editingChat === chat.id ? (
+                                <input
+                                  type="text"
+                                  aria-label={t('workspace.renameChat')}
+                                  value={editingChatName}
+                                  onChange={(e) => setEditingChatName(e.target.value)}
+                                  onBlur={() => {
+                                    if (editingChatName.trim()) {
+                                      renameChat(chat.id, editingChatName.trim());
+                                    }
+                                    setEditingChat(null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      if (editingChatName.trim()) {
+                                        renameChat(chat.id, editingChatName.trim());
+                                      }
+                                      setEditingChat(null);
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      setEditingChat(null);
+                                    }
+                                  }}
+                                  className="ui-input workspace-inline-rename"
+                                  autoFocus
+                                />
+                              ) : (
+                                <button type="button" className="workspace-record-main"
+                                  title={chat.title}
+                                  aria-current={currentChatId === chat.id || undefined}
                                   onClick={() => {
                                     selectChat(chat.id);
                                     setMobileMenuOpen(false);
-                                  }}
-                                >
-                                  {editingChat === chat.id ? (
-                                    <input
-                                      type="text"
-                                      value={editingChatName}
-                                      onChange={(e) => setEditingChatName(e.target.value)}
-                                      onBlur={() => {
-                                        if (editingChatName.trim()) {
-                                          renameChat(chat.id, editingChatName.trim());
-                                        }
-                                        setEditingChat(null);
-                                      }}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                          if (editingChatName.trim()) {
-                                            renameChat(chat.id, editingChatName.trim());
-                                          }
-                                          setEditingChat(null);
-                                        } else if (e.key === 'Escape') {
-                                          setEditingChat(null);
-                                        }
-                                      }}
-                                      className="w-full bg-gray-700 text-white px-2 py-1 rounded text-sm"
-                                      autoFocus
-                                    />
-                                  ) : (
-                                    <>
-                                      <h4 className="font-medium text-sm truncate">{chat.title}</h4>
-                                      <p className="text-xs opacity-75">
-                                        {new Date(chat.createdAt).toLocaleDateString()}
-                                      </p>
-                                    </>
-                                  )}
-                                </div>
-                                <div className="flex items-center space-x-1 ml-2">
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setEditingChat(chat.id);
-                                      setEditingChatName(chat.title);
-                                    }}
-                                    className="text-gray-400 hover:text-purple-300 transition-colors p-1"
-                                  >
-                                    <FontAwesomeIcon icon={faEdit} className="text-xs" />
-                                  </button>
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      showDeleteConfirmation('deleteChat', chat.id, chat.title, () => deleteChat(chat.id));
-                                    }}
-                                    className="text-red-400 hover:text-red-300 transition-colors p-1"
-                                  >
-                                    <FontAwesomeIcon icon={faTrash} className="text-xs" />
-                                  </button>
-                                </div>
+                                    mobileMenuButtonRef.current?.focus();
+                                  }}>
+                                  <span className="workspace-record-copy">
+                                    <strong>{chat.title}</strong>
+                                    <span>{new Date(chat.createdAt).toLocaleDateString()}</span>
+                                  </span>
+                                </button>
+                              )}
+                              <div className="workspace-record-actions">
+                                <button type="button" className="workspace-icon-action"
+                                  aria-label={`${t('workspace.renameChat')}: ${chat.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingChat(chat.id);
+                                    setEditingChatName(chat.title);
+                                  }}>
+                                  <FontAwesomeIcon icon={faEdit} aria-hidden="true" />
+                                </button>
+                                <button type="button" className="workspace-icon-action workspace-icon-action--danger"
+                                  aria-label={`${t('workspace.deleteChat')}: ${chat.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    showDeleteConfirmation('deleteChat', chat.id, chat.title, () => deleteChat(chat.id));
+                                  }}>
+                                  <FontAwesomeIcon icon={faTrash} aria-hidden="true" />
+                                </button>
                               </div>
                             </div>
                           ))
                         ) : (
-                          <div className="text-center py-6 text-gray-400">
-                            <p className="text-sm">{t('selectGuruFirst')}</p>
+                          <div className="workspace-list-empty">
+                            <strong>{t('workspace.noHistory')}</strong>
+                            <p>{t(selectedGuru ? 'workspace.noHistoryHelp' : 'selectGuruFirst')}</p>
+                            {!selectedGuru && (
+                              <button type="button" className="ui-button ui-button--outline mt-3"
+                                onClick={() => setActiveSection('gurus')}>{t('gurus')}</button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1038,21 +1057,20 @@ const Navbar: React.FC<NavbarProps> = ({
                 </div>
 
                 {/* About Mobile */}
-                <button
-                  onClick={() => {
-                    navigate("/about");
-                    setMobileMenuOpen(false);
-                  }}
-                  className="w-full px-5 py-4 text-white hover:bg-gradient-to-r hover:from-purple-600/20 hover:to-blue-600/20 rounded-xl transition-all duration-300 text-left flex items-center space-x-4 mb-3 group border border-transparent hover:border-purple-500/30 animate-mobile-stagger-1"
+                <Link
+                  to="/about"
+                  aria-current={isAboutPage ? "page" : undefined}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="ui-nav-item mb-3 flex w-full items-center gap-3 px-4 py-3 text-left"
                 >
-                  <div className="w-10 h-10 bg-gradient-to-br from-purple-500 to-blue-500 rounded-lg flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--ui-raised)]">
                     <FontAwesomeIcon icon={faInfoCircle} className="text-white text-sm" />
                   </div>
                   <div>
                     <span className="font-medium">{t('about')}</span>
                     <p className="text-xs text-gray-400 mt-0.5">{t('learnMoreAbout')}</p>
                   </div>
-                </button>
+                </Link>
 
                 {/* Authentication Section Header */}
                 <div className="mb-4 mt-6">
@@ -1083,9 +1101,9 @@ const Navbar: React.FC<NavbarProps> = ({
                         navigate("/login");
                         setMobileMenuOpen(false);
                       }}
-                      className="w-full px-5 py-4 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white rounded-xl transition-all duration-300 text-left flex items-center space-x-4 group shadow-lg hover:shadow-purple-500/25 animate-mobile-stagger-2"
+                      className="ui-button ui-button--primary w-full justify-start gap-3 px-4 py-3 text-left"
                     >
-                      <div className="w-10 h-10 bg-white/20 rounded-lg flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/15">
                         <FontAwesomeIcon icon={faSignInAlt} className="text-white text-sm" />
                       </div>
                       <div>
@@ -1098,65 +1116,45 @@ const Navbar: React.FC<NavbarProps> = ({
                         navigate("/signup");
                         setMobileMenuOpen(false);
                       }}
-                      className="w-full px-5 py-4 bg-gradient-to-r from-yellow-600 to-orange-600 hover:from-yellow-500 hover:to-orange-500 text-white rounded-xl transition-all duration-300 text-left flex items-center space-x-4 group shadow-lg hover:shadow-yellow-500/25 animate-mobile-stagger-3"
+                      className="ui-button ui-button--secondary w-full justify-start gap-3 px-4 py-3 text-left"
                     >
-                      <div className="w-10 h-10 bg-white/20 rounded-lg flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/15">
                         <FontAwesomeIcon icon={faUserPlus} className="text-white text-sm" />
                       </div>
                       <div>
                         <span className="font-semibold">{t('signup')}</span>
-                        <p className="text-xs text-yellow-100 mt-0.5">{t('createNewAccount')}</p>
+                        <p className="ui-muted mt-0.5 text-xs">{t('createNewAccount')}</p>
                       </div>
                     </button>
                   </div>
                 )}
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </nav>
 
       {/* Confirmation Modal */}
       {showConfirmModal && confirmAction && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <div className="bg-gray-800 rounded-lg border border-gray-700 p-6 max-w-sm w-full mx-4 shadow-xl">
-            <div className="text-center">
-              <div className="mb-4">
-                <FontAwesomeIcon
-                  icon={faTrash}
-                  className="text-red-400 text-3xl mb-3"
-                />
-                <h3 className="text-lg font-semibold text-white mb-2">
-                  {confirmAction.type === 'deleteGuru' ? 'Delete Guru' : 'Delete Chat'}
-                </h3>
-                <p className="text-gray-300 text-sm">
-                  Are you sure you want to delete{' '}
-                  <span className="font-medium text-white">"{confirmAction.name}"</span>?
-                  {confirmAction.type === 'deleteGuru' && (
-                    <span className="block mt-1 text-gray-400 text-xs">
-                      This will also delete all associated chats.
-                    </span>
-                  )}
-                </p>
-              </div>
-
-              <div className="flex gap-3">
-                <button
-                  onClick={handleCancelDelete}
-                  className="flex-1 px-4 py-2 bg-gray-600 hover:bg-gray-500 text-white rounded-lg transition-colors font-medium"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleConfirmDelete}
-                  className="flex-1 px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-lg transition-colors font-medium"
-                >
-                  Delete
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <ConfirmationModal
+          isOpen={showConfirmModal}
+          onClose={handleCancelDelete}
+          onConfirm={handleConfirmDelete}
+          closeOnBackdrop={false}
+          showCloseButton={false}
+          title={confirmAction.type === 'deleteGuru' ? 'Delete Guru' : 'Delete Chat'}
+          message={
+            <>
+              Are you sure you want to delete{' '}
+              <span className="font-medium text-white">"{confirmAction.name}"</span>?
+              {confirmAction.type === 'deleteGuru' && (
+                <span className="block mt-1 text-gray-400 text-xs">
+                  This will also delete all associated chats.
+                </span>
+              )}
+            </>
+          }
+        />
       )}
     </>
   );

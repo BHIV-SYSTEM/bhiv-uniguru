@@ -10,12 +10,17 @@ import { contextStore } from '../services/contextStore.js';
 import { controlPlane } from '../services/controlPlane.js';
 
 export class MITRAWindow {
-  constructor(runtimeService, eventBus, dockController) {
+  constructor(runtimeService, eventBus, dockController, lifecycle) {
+    this.lifecycle = lifecycle;
+    const { signal } = lifecycle;
     this.runtimeService = runtimeService;
     this.eventBus = eventBus;
     this.dockController = dockController;
     
     this.element = document.createElement('div');
+    this.element.id = 'mitra-companion-window';
+    this.element.setAttribute('role', 'region');
+    this.element.setAttribute('aria-label', 'MITRA Companion');
     this.element.className = 'mitra-window';
     this.state = 'minimized'; // 'minimized', 'expanded'
 
@@ -39,15 +44,7 @@ export class MITRAWindow {
       this.unreadNotificationsCount = 0;
       this.header.setUnreadBadgeCount(0);
 
-      if (window.__mitra_notif_drawer) {
-        window.__mitra_notif_drawer.toggle();
-      } else {
-        import('./NotificationDrawer.js').then(({ NotificationDrawer }) => {
-          window.__mitra_notif_drawer = new NotificationDrawer(this.eventBus);
-          document.body.appendChild(window.__mitra_notif_drawer.element);
-          window.__mitra_notif_drawer.open();
-        });
-      }
+      this.openNotificationDrawer(true);
     };
 
     // Header WhatsApp Button Click
@@ -76,11 +73,11 @@ export class MITRAWindow {
     });
 
     if (typeof window !== 'undefined') {
-      window.__mitra_open_whatsapp = () => this.openWhatsAppModal();
-      window.__mitra_open_settings = () => this.openSettingsModal();
-      window.__mitra_close_launcher = () => { if (this.launcher) this.launcher.close(); };
+      lifecycle.publish('__mitra_open_whatsapp', () => this.openWhatsAppModal());
+      lifecycle.publish('__mitra_open_settings', () => this.openSettingsModal());
+      lifecycle.publish('__mitra_close_launcher', () => { if (!signal.aborted) this.launcher?.close(); });
       if (!window.__MITRA_WHATSAPP_WEB__) {
-        window.__MITRA_WHATSAPP_WEB__ = () => this.openWhatsAppModal();
+        lifecycle.publish('__MITRA_WHATSAPP_WEB__', () => this.openBuiltInWhatsAppModal());
       }
     }
 
@@ -114,7 +111,7 @@ export class MITRAWindow {
       window.addEventListener('mitra:background-changed', (e) => {
         const bg = e.detail?.background || (typeof localStorage !== 'undefined' && localStorage.getItem('mitra_chat_bg')) || 'var(--mitra-bg, #141418)';
         this.element.style.setProperty('background', bg, 'important');
-      });
+      }, { signal });
 
       window.addEventListener('mitra:user-bubble-color-changed', (e) => {
         const color = e.detail?.color || (typeof localStorage !== 'undefined' && localStorage.getItem('mitra_user_bubble_color')) || '';
@@ -125,7 +122,7 @@ export class MITRAWindow {
           this.element.style.removeProperty('--mitra-user-bubble-bg');
           this.element.style.removeProperty('--mitra-user-bubble-shadow');
         }
-      });
+      }, { signal });
     }
 const initialAvatar = getActiveMitraAvatar(contextStore);
     this.header.updateAvatar(initialAvatar, renderAvatarElement);
@@ -135,9 +132,14 @@ const initialAvatar = getActiveMitraAvatar(contextStore);
       this.header.updateAvatar(activeAvatar, renderAvatarElement);
     });
 
-    // Listen for health status changes to update header indicator
+    const showRuntimeHealth = () => this.header.setStatus(runtimeService.status, runtimeService.latency);
+    showRuntimeHealth();
+
+    // Capability completion can emit Healthy without checking runtime health.
     this.eventBus.on('health.changed', (data) => {
-      if (this.header && this.header.setStatus) {
+      if (data.runtimeHealth || data.status === 'Healthy') {
+        showRuntimeHealth();
+      } else {
         this.header.setStatus(data.status, data.latency);
       }
     });
@@ -145,15 +147,11 @@ const initialAvatar = getActiveMitraAvatar(contextStore);
     // Listen for runtime thinking / idle to reflect in Header status
     this.eventBus.on('runtime.thinking', () => {
       if (this.header && this.header.setStatus) {
-        this.header.setStatus('Thinking', 'processing...');
+        this.header.setStatus('Thinking');
       }
     });
 
-    this.eventBus.on('runtime.idle', () => {
-      if (this.header && this.header.setStatus) {
-        this.header.setStatus('Healthy', runtimeService.latency || 'ready');
-      }
-    });
+    this.eventBus.on('runtime.idle', showRuntimeHealth);
 
     // Listen for click on suggested actions
     this.eventBus.on('chat.send_suggested', (text) => {
@@ -195,7 +193,7 @@ const initialAvatar = getActiveMitraAvatar(contextStore);
     // Inject dock controller into header
     this.header.element.querySelector('.mitra-controls').prepend(dockController.element);
 
-    this.conversation = new ConversationPanel(eventBus, runtimeService.context);
+    this.conversation = new ConversationPanel(eventBus, runtimeService.context, lifecycle);
     
     this.launcher = new CapabilityLauncher(
       () => {}, 
@@ -403,10 +401,11 @@ const initialAvatar = getActiveMitraAvatar(contextStore);
         const attachedImg = this.footer.getAttachedImage();
         const params = attachedImg ? { image_url: attachedImg } : {};
         this.runtimeService.sendCapabilityRequest(capability, intent, params);
-      }
+      },
+      signal
     );
 
-    this.activityIndicator = new ActivityIndicator(eventBus);
+    this.activityIndicator = new ActivityIndicator(eventBus, lifecycle);
 
     this.footer = new Footer(
       (text, imagePayload, wasVoice) => {
@@ -418,7 +417,8 @@ const initialAvatar = getActiveMitraAvatar(contextStore);
           this.runtimeService.sendMessage(text, wasVoice);
         }
       },
-      () => this.launcher.toggle()
+      () => this.launcher.toggle(),
+      lifecycle
     );
 
     // Assembly
@@ -450,33 +450,76 @@ const initialAvatar = getActiveMitraAvatar(contextStore);
   }
 
   openSettingsModal() {
+    if (this.lifecycle.signal.aborted) return;
     if (!this.settingsModal) {
-      this.settingsModal = new SettingsModal();
+      this.settingsModal = new SettingsModal(this.lifecycle, () => this.openNotificationDrawer());
       document.body.appendChild(this.settingsModal.element);
+      this.lifecycle.add(() => this.settingsModal.element.remove());
     }
     this.settingsModal.open();
   }
 
+  async openNotificationDrawer(toggle = false) {
+    const { signal } = this.lifecycle;
+    if (signal.aborted) return;
+    if (window.__mitra_notif_drawer) {
+      if (toggle) window.__mitra_notif_drawer.toggle();
+      else window.__mitra_notif_drawer.open();
+      return;
+    }
+
+    if (this.pendingDrawer) return this.pendingDrawer;
+    this.pendingDrawer = import('./NotificationDrawer.js').then(({ NotificationDrawer }) => {
+      if (signal.aborted) return;
+      if (!window.__mitra_notif_drawer) {
+        const drawer = new NotificationDrawer(this.eventBus, this.lifecycle);
+        this.lifecycle.publish('__mitra_notif_drawer', drawer);
+        this.lifecycle.add(() => {
+          if (drawer.isOpen) drawer.close();
+          drawer.element.remove();
+        });
+        document.body.appendChild(drawer.element);
+      }
+      window.__mitra_notif_drawer.open();
+    }).catch((error) => {
+      if (!signal.aborted) console.warn('[MITRA] Notification drawer unavailable:', error);
+    }).finally(() => { this.pendingDrawer = null; });
+    return this.pendingDrawer;
+  }
+
   openWhatsAppModal() {
+    if (this.lifecycle.signal.aborted) return;
     if (typeof window !== 'undefined' && typeof window.__MITRA_WHATSAPP_WEB__ === 'function') {
       try {
         window.__MITRA_WHATSAPP_WEB__();
         return;
       } catch (e) {}
     }
-    import('./WhatsAppModal.js').then(({ WhatsAppModal }) => {
-      if (!this.whatsAppModal) {
-        this.whatsAppModal = new WhatsAppModal(this.eventBus);
-        document.body.appendChild(this.whatsAppModal.element);
-      }
+    this.openBuiltInWhatsAppModal();
+  }
+
+  openBuiltInWhatsAppModal() {
+    const { signal } = this.lifecycle;
+    if (signal.aborted) return;
+    if (this.whatsAppModal) {
+      this.whatsAppModal.open();
+      return;
+    }
+    if (this.pendingWhatsApp) return;
+    this.pendingWhatsApp = import('./WhatsAppModal.js').then(({ WhatsAppModal }) => {
+      if (signal.aborted) return;
+      this.whatsAppModal = new WhatsAppModal(this.eventBus, this.lifecycle);
+      document.body.appendChild(this.whatsAppModal.element);
+      this.lifecycle.add(() => this.whatsAppModal.element.remove());
       this.whatsAppModal.open();
     }).catch(e => {
-      console.warn('WhatsApp modal unavailable:', e);
-    });
+      if (!signal.aborted) console.warn('WhatsApp modal unavailable:', e);
+    }).finally(() => { this.pendingWhatsApp = null; });
   }
 
   expand() {
     this.state = 'expanded';
+    this.element.getRootNode().host?.setAttribute('panel-visible', '');
     this.element.classList.remove('minimized');
     this.element.classList.add('expanded', 'active', 'open');
     this.element.style.setProperty('display', 'flex', 'important');
@@ -484,22 +527,24 @@ const initialAvatar = getActiveMitraAvatar(contextStore);
     this.element.style.setProperty('opacity', '1', 'important');
     this.element.style.setProperty('pointer-events', 'auto', 'important');
     this.element.style.setProperty('transform', 'translateY(0) scale(1)', 'important');
-    this.element.style.setProperty('width', '400px', 'important');
-    this.element.style.setProperty('height', '650px', 'important');
-    this.element.style.setProperty('max-height', 'calc(100vh - 120px)', 'important');
+    this.element.style.setProperty('width', 'var(--mitra-panel-width, 400px)', 'important');
+    this.element.style.setProperty('height', 'var(--mitra-panel-height, 650px)', 'important');
+    this.element.style.setProperty('max-height', 'var(--mitra-window-height-limit, calc(100vh - 120px))', 'important');
     const activeBg = (typeof localStorage !== 'undefined' && localStorage.getItem('mitra_chat_bg')) || 'var(--mitra-bg, #141418)';
     this.element.style.setProperty('background', activeBg, 'important');
-    this.element.style.setProperty('border', '1px solid rgba(255, 255, 255, 0.15)', 'important');
-    this.element.style.setProperty('border-radius', '20px', 'important');
-    this.element.style.setProperty('box-shadow', '0 12px 40px rgba(0, 0, 0, 0.6)', 'important');
+    this.element.style.setProperty('border', 'var(--mitra-panel-border, 1px solid rgba(255, 255, 255, 0.15))', 'important');
+    this.element.style.setProperty('border-radius', 'var(--mitra-panel-radius, 20px)', 'important');
+    this.element.style.setProperty('box-shadow', 'var(--mitra-panel-shadow, 0 12px 40px rgba(0, 0, 0, 0.6))', 'important');
     this.element.style.setProperty('z-index', '9999999', 'important');
     if (this.conversation && typeof this.conversation.scrollToBottom === 'function') {
-      setTimeout(() => this.conversation.scrollToBottom(false), 50);
+      this.lifecycle.timeout(() => this.conversation.scrollToBottom(false), 50);
     }
   }
 
   minimize() {
+    const hadFocus = this.element.contains(this.element.getRootNode().activeElement ?? null);
     this.state = 'minimized';
+    this.element.getRootNode().host?.removeAttribute('panel-visible');
     this.element.classList.remove('expanded', 'active', 'open');
     this.element.classList.add('minimized');
     this.element.style.setProperty('display', 'none', 'important');
@@ -508,7 +553,7 @@ const initialAvatar = getActiveMitraAvatar(contextStore);
     this.element.style.setProperty('pointer-events', 'none', 'important');
     if (this.onMinimize) {
       try {
-        this.onMinimize();
+        this.onMinimize(hadFocus);
       } catch (err) {
         console.warn('[MITRA] onMinimize error:', err);
       }

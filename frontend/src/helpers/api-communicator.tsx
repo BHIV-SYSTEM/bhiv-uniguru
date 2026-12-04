@@ -25,6 +25,14 @@ const initializeAuth = () => {
 // Call initialization
 initializeAuth();
 
+const clearUniGuruAuthorization = () => {
+  delete axios.defaults.headers.common['Authorization'];
+  localStorage.removeItem('token');
+};
+
+const isAuthRequest = (url?: string) =>
+  /^\/(?:user\/(?:login|signup|auth-status|logout)|auth\/google(?:\/token)?)$/.test(url ?? '');
+
 // Add request interceptor for debugging and token handling
 axios.interceptors.request.use(
   (config) => {
@@ -39,7 +47,11 @@ axios.interceptors.request.use(
     return config;
   },
   (error) => {
-    console.error('Request Error:', error);
+    if (isAuthRequest(error.config?.url)) {
+      console.error('Auth request could not be sent.');
+    } else {
+      console.error('Request Error:', error);
+    }
     return Promise.reject(error);
   }
 );
@@ -50,8 +62,7 @@ axios.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401) {
       // Token might be expired or invalid
-      localStorage.removeItem('token');
-      delete axios.defaults.headers.common['Authorization'];
+      clearUniGuruAuthorization();
 
       // Only show toast/redirect intent if we're not already on auth pages
       const currentPath = window.location.pathname;
@@ -90,7 +101,11 @@ axios.interceptors.response.use(
     return response;
   },
   (error) => {
-    console.error('Response Error:', error.response?.status, error.response?.data);
+    if (isAuthRequest(error.config?.url)) {
+      console.error('Auth response error:', error.response?.status);
+    } else {
+      console.error('Response Error:', error.response?.status, error.response?.data);
+    }
     return Promise.reject(error);
   }
 );
@@ -145,7 +160,7 @@ export const signupUser = async (
 
     return res.data;
   } catch (error) {
-    console.error("Signup error:", error);
+    console.error("Signup request failed.");
     if (axios.isAxiosError(error)) {
       throw new Error(error.response?.data?.detail || error.response?.data?.message || "Signup failed");
     }
@@ -162,7 +177,7 @@ export const checkAuthStatus = async () => {
     if (axios.isAxiosError(error) && error.response?.status === 401) {
       return null; // Return null instead of throwing error
     }
-    console.error("Auth status check error:", error);
+    console.error("Auth status check failed.");
     throw error;
   }
 };
@@ -444,18 +459,13 @@ export const logoutUser = async () => {
       throw new Error("Unable to logout");
     }
 
-    // Clear token from localStorage
-    localStorage.removeItem('token');
-
     const data = await res.data;
     return data;
   } catch (error) {
-    console.error("Error logging out:", error);
-
-    // Clear token even if logout request fails
-    localStorage.removeItem('token');
-
+    console.error("Logout request failed.");
     throw error;
+  } finally {
+    clearUniGuruAuthorization();
   }
 };
 
@@ -510,7 +520,7 @@ export const googleOAuthCallback = async (token: string) => {
       console.warn("Google OAuth backend endpoint unavailable. Using local demo auth fallback.");
       return fallbackData;
     }
-    console.error("Error during Google OAuth callback:", error);
+    console.error("Google OAuth callback failed.");
     throw new Error(
       axios.isAxiosError(error)
         ? (error.response?.data?.message || "Google authentication failed")
@@ -535,7 +545,7 @@ export const loginWithGoogle = async (credential: string) => {
     console.log("Google Login Success:", response.data);
     return response.data;
   } catch (error) {
-    console.error("Error during Google login:", error);
+    console.error("Google login request failed.");
     if (axios.isAxiosError(error)) {
       throw new Error(error.response?.data?.message || "Google login failed");
     } else {

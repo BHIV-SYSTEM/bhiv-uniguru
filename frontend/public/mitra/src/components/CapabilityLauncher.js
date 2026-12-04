@@ -1,5 +1,5 @@
 export class CapabilityLauncher {
-  constructor(onClose, onCapabilitySelected) {
+  constructor(onClose, onCapabilitySelected, signal) {
     this.element = document.createElement('div');
     this.element.className = 'mitra-launcher';
     this.element.id = 'launcher';
@@ -26,18 +26,18 @@ export class CapabilityLauncher {
     ];
 
     const gridHtml = capabilities.map(cap => `
-      <div class="capability-card" data-capability="${cap.id}" data-intent="${cap.intent}">
-        <div class="capability-icon">
+      <button type="button" class="capability-card" data-capability="${cap.id}" data-intent="${cap.intent}">
+        <span class="capability-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24">${cap.icon}</svg>
-        </div>
-        <div class="capability-title">${cap.name}</div>
-      </div>
+        </span>
+        <span class="capability-title">${cap.name}</span>
+      </button>
     `).join('');
 
     this.element.innerHTML = `
       <div class="launcher-header">
         <span>Tools &amp; Capabilities</span>
-        <button class="mitra-btn" id="btn-close-launcher" title="Close Tools">
+        <button class="mitra-btn" id="btn-close-launcher" type="button" aria-label="Close tools" title="Close Tools">
           <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
         </button>
       </div>
@@ -67,7 +67,7 @@ export class CapabilityLauncher {
           this.close();
           if (onClose) onClose();
         }
-      });
+      }, { signal });
     }
 
     const caps = this.element.querySelectorAll('.capability-card');
@@ -87,17 +87,24 @@ export class CapabilityLauncher {
   }
 
   open() {
+    const trigger = this.element.getRootNode().activeElement;
     this.element.style.display = 'flex';
     this.element.style.visibility = 'visible';
     this.element.style.pointerEvents = 'auto';
     this.element.classList.add('active');
+    if (trigger?.id === 'btn-open-launcher') {
+      this.element.querySelector('#btn-close-launcher')?.focus({ preventScroll: true });
+    }
   }
 
   close() {
+    const root = this.element.getRootNode();
+    const hadFocus = this.element.contains(root.activeElement);
     this.element.classList.remove('active');
     this.element.style.pointerEvents = 'none';
     this.element.style.visibility = 'hidden';
     this.element.style.display = 'none';
+    if (hadFocus) root.querySelector('#btn-open-launcher')?.focus({ preventScroll: true });
   }
 
   toggle() {

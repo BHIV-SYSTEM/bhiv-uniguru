@@ -1,4 +1,4 @@
-  import React, { useState, useEffect } from "react";
+import React, { useState, useEffect } from "react";
 import toast from "react-hot-toast";
 import ChatContainer from "../components/ChatContainer";
 import LoadingSpinner from "../components/LoadingSpinner";
@@ -6,6 +6,9 @@ import GuruOnboarding from "../components/GuruOnboarding";
 import { useGuru } from "../context/GuruContext";
 import { useChat } from "../context/ChatContext";
 import LeftSidebar from "../components/LeftSidebar";
+import { useTranslation } from "react-i18next";
+import guruLogo from "../assets/guru.png";
+import "./ChatWorkspace.css";
 
 interface ChatPageProps {
   onCreateNewChat?: () => void;
@@ -14,7 +17,8 @@ interface ChatPageProps {
 
 const ChatPage: React.FC<ChatPageProps> = ({ onCreateNewChat, isCreatingChat }) => {
   const { selectedGuru, gurus } = useGuru();
-  const { createNewChatManually, isLoading: isChatLoading } = useChat();
+  const { createNewChatManually, isLoading: isChatLoading, getCurrentChat } = useChat();
+  const { t } = useTranslation();
   const [isCreatingChatLocal, setIsCreatingChatLocal] = useState(false);
   const [isPageLoading, setIsPageLoading] = useState(true);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
@@ -74,13 +78,13 @@ const ChatPage: React.FC<ChatPageProps> = ({ onCreateNewChat, isCreatingChat }) 
   // Show loading screen while page is initializing
   if (isPageLoading || isChatLoading) {
     return (
-      <div className="relative h-screen overflow-hidden">
+      <div className="workspace-loading">
         <div className="flex items-center justify-center h-full">
-          <div className="bg-glass-card backdrop-blur-xl rounded-xl p-8 border border-glass-border shadow-glass">
+          <div className="ui-card p-8" role="status">
             <LoadingSpinner
               size="large"
               variant="orbit"
-              text="Loading chat interface..."
+              text={t("workspace.loading")}
             />
           </div>
         </div>
@@ -119,30 +123,46 @@ const ChatPage: React.FC<ChatPageProps> = ({ onCreateNewChat, isCreatingChat }) 
     }
   };
 
+  const currentChat = getCurrentChat();
+  const conversationTitle = selectedGuru
+    ? (currentChat?.guru?._id === selectedGuru.id && currentChat.title) || t("workspace.newConversation")
+    : t("workspace.noConversation");
+
   return (
-    <div className="relative h-screen overflow-hidden">
-      {/* Main Chat Layout */}
-      <div className="flex h-screen relative z-10 pt-16 overflow-hidden">
-        {/* Left Sidebar - Flex push on desktop (lg+), overlay drawer on tablet/mobile */}
+    <div className="workspace-layout relative z-10 pt-16">
+      <div className="workspace-sidebar-slot hidden lg:block shrink-0">
         <LeftSidebar onCreateNewChat={handleCreateNewChat} isCreatingChat={actualIsCreatingChat} />
-
-        {/* Main Chat Area - Dynamically shifts and resizes when desktop sidebar opens/closes */}
-        <div className="flex-1 min-w-0 flex justify-center items-stretch overflow-hidden transition-all duration-300 ease-in-out">
-          <div className="w-full max-w-6xl flex flex-col overflow-hidden mx-auto">
-            {/* Onboarding - Show when no guru is selected and onboarding not dismissed */}
-            {!selectedGuru && showOnboarding && gurus.length === 0 && (
-              <GuruOnboarding onComplete={handleOnboardingComplete} />
-            )}
-
-            {/* Chat Container - Show when guru is selected or onboarding dismissed */}
-            {(selectedGuru || !showOnboarding || gurus.length > 0) && (
-              <div className="flex-1 overflow-hidden">
-                <ChatContainer />
-              </div>
-            )}
-          </div>
-        </div>
       </div>
+
+      <main className="workspace-main" aria-labelledby="workspace-title">
+        <header className="workspace-header">
+          <div className="workspace-heading">
+            <p>{t("workspace.title")}</p>
+            <h1 id="workspace-title" title={conversationTitle}>{conversationTitle}</h1>
+          </div>
+          {selectedGuru && (
+            <div className="workspace-identity">
+              <span className="workspace-icon"><img src={guruLogo} alt="" /></span>
+              <div className="min-w-0">
+                <strong title={selectedGuru.name}>{selectedGuru.name}</strong>
+                <span title={selectedGuru.subject}>{selectedGuru.subject}</span>
+              </div>
+            </div>
+          )}
+        </header>
+
+        <div className="workspace-body">
+          {!selectedGuru && showOnboarding && gurus.length === 0 && (
+            <div className="workspace-onboarding">
+              <GuruOnboarding onComplete={handleOnboardingComplete} />
+            </div>
+          )}
+
+          {(selectedGuru || !showOnboarding || gurus.length > 0) && (
+            <ChatContainer />
+          )}
+        </div>
+      </main>
     </div>
   );
 };

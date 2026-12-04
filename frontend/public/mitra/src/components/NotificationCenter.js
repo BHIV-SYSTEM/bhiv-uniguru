@@ -1,5 +1,6 @@
 export class NotificationCenter {
-  constructor(eventBus) {
+  constructor(eventBus, lifecycle) {
+    this.lifecycle = lifecycle;
     this.element = document.createElement('div');
     this.element.className = 'mitra-notification-center';
 
@@ -32,9 +33,9 @@ export class NotificationCenter {
     void toast.offsetWidth;
     toast.classList.add('show');
 
-    setTimeout(() => {
+    this.lifecycle.timeout(() => {
       toast.classList.remove('show');
-      setTimeout(() => toast.remove(), 300);
+      this.lifecycle.timeout(() => toast.remove(), 300);
     }, 4000);
   }
 }

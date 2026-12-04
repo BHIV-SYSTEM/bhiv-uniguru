@@ -1,4 +1,5 @@
 import { eventBus } from './eventBus.js';
+import { readMitraCredential } from './mitraCredentials.js';
 
 /**
  * ContextStore — localStorage-backed companion state with v5 session support.
@@ -95,38 +96,37 @@ export class ContextStore {
 
   // ─── v5 Session & User ID ───────────────────────────────────────────────────
 
-  setSessionId(id) {
+  setSessionId(id, userId = this.getUserId()) {
+    if (id && (!userId || userId !== this.getUserId())) return;
     this.state.sessionId = id || null;
+    this.state.sessionUserId = id ? userId : null;
     this.saveState();
   }
 
   getSessionId() {
-    return this.state.sessionId || null;
+    const userId = this.getUserId();
+    return userId && this.state.sessionUserId === userId ? this.state.sessionId || null : null;
   }
 
   setUserId(id) {
-    this.state.userId = id || null;
+    // An explicit embed identity applies to this mount only.
+    this.explicitUserId = id || null;
+  }
+
+  setGuestUserId(id) {
+    this.state.guestUserId = id || null;
+    const userId = this.getUserId();
+    if (!userId || this.state.sessionUserId !== userId) {
+      this.state.sessionId = null;
+      this.state.sessionUserId = null;
+    }
     this.saveState();
   }
 
   getUserId() {
-    return this.state.userId
-      || localStorage.getItem('mitra_user_id')
-      || this._parseUserIdFromToken()
-      || null;
-  }
-
-  _parseUserIdFromToken() {
-    try {
-      const token = localStorage.getItem('authToken') || localStorage.getItem('token');
-      if (!token) return null;
-      const payloadB64 = token.split('.')[1];
-      if (!payloadB64) return null;
-      const payload = JSON.parse(atob(payloadB64));
-      return payload.sub || payload.id || payload.user_id || null;
-    } catch {
-      return null;
-    }
+    if (this.explicitUserId) return this.explicitUserId;
+    const claims = readMitraCredential()?.claims;
+    return claims ? claims.user_id || claims.id || claims.sub || this.state.guestUserId || null : null;
   }
 
   // ── v5 User Email & Calendar Identity ──────────────────────────────────────
@@ -140,23 +140,12 @@ export class ContextStore {
   }
 
   getUserEmail() {
+    const claims = readMitraCredential()?.claims;
     return this.state.userEmail
-      || (typeof localStorage !== 'undefined' ? (localStorage.getItem('mitra_user_email') || localStorage.getItem('user_email') || localStorage.getItem('email')) : null)
-      || this._parseUserEmailFromToken()
+      || (typeof localStorage !== 'undefined' ? localStorage.getItem('mitra_user_email') : null)
+      || claims?.email
+      || claims?.user_email
       || 'ashwini@blackholeinfiverse.com';
-  }
-
-  _parseUserEmailFromToken() {
-    try {
-      const token = localStorage.getItem('authToken') || localStorage.getItem('token');
-      if (!token) return null;
-      const payloadB64 = token.split('.')[1];
-      if (!payloadB64) return null;
-      const payload = JSON.parse(atob(payloadB64));
-      return payload.email || payload.user_email || null;
-    } catch {
-      return null;
-    }
   }
 
   // ─── History ────────────────────────────────────────────────────────────────

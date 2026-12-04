@@ -1,5 +1,6 @@
 import { runtimeService } from './services/RuntimeService.js';
-import { eventBus } from './services/eventBus.js';
+import { eventBus as sharedEventBus } from './services/eventBus.js';
+import { Lifecycle } from './services/lifecycle.js';
 import { MITRAButton } from './components/MITRAButton.js';
 import { MITRAWindow } from './components/MITRAWindow.js';
 import { NotificationCenter } from './components/NotificationCenter.js';
@@ -8,6 +9,8 @@ import { contextStore } from './services/contextStore.js';
 import { AvatarModal } from './components/AvatarModal.js';
 import { initActiveMitraAvatar, setCachedActiveAvatar } from './services/avatarHelper.js';
 
+const mountedCompanions = new Set();
+
 class MitraCompanion extends HTMLElement {
   constructor() {
     super();
@@ -15,8 +18,13 @@ class MitraCompanion extends HTMLElement {
   }
 
   connectedCallback() {
+    if (this.lifecycle) return;
+    const lifecycle = new Lifecycle();
+    this.lifecycle = lifecycle;
+    mountedCompanions.add(this);
     try {
-      window.__mitra_event_bus = eventBus;
+      this.observeKeyboardViewport(lifecycle.signal);
+      window.__mitra_event_bus = sharedEventBus;
       
       // Capture configuration attributes if provided
       const apiAttr = this.getAttribute('api-base-url');
@@ -33,11 +41,11 @@ class MitraCompanion extends HTMLElement {
       }
 
       // Synchronously render UI immediately so the floating orb and chatbot window always mount without delay
-      this.render();
+      this.render(lifecycle);
 
       // Load active avatar asynchronously from storage without blocking DOM rendering
       initActiveMitraAvatar(contextStore).then((activeAvatar) => {
-        if (activeAvatar && typeof window !== 'undefined') {
+        if (!lifecycle.signal.aborted && activeAvatar) {
           window.dispatchEvent(new CustomEvent('mitra:avatar-changed', { detail: { avatar: activeAvatar } }));
         }
       }).catch((err) => {
@@ -54,31 +62,69 @@ class MitraCompanion extends HTMLElement {
           if (contextStore && typeof contextStore.setAvatar === 'function') {
             try { contextStore.setAvatar(newAvatar); } catch (_) {}
           }
-          eventBus.emit('avatar.changed', { avatar: newAvatar });
+          sharedEventBus.emit('avatar.changed', { avatar: newAvatar });
         }
       };
-      window.addEventListener('mitra:avatar-changed', onHostAvatarChanged);
-      window.addEventListener('mitra:companion-changed', onHostAvatarChanged);
+      window.addEventListener('mitra:avatar-changed', onHostAvatarChanged, { signal: lifecycle.signal });
+      window.addEventListener('mitra:companion-changed', onHostAvatarChanged, { signal: lifecycle.signal });
 
       // Connect runtime services in the background
-      runtimeService.connectAll().catch((err) => {
+      runtimeService.connectAll(() => mountedCompanions.size > 0).catch((err) => {
         console.warn('[MITRA] Runtime connect warning:', err);
+      }).finally(() => {
+        if (!mountedCompanions.size) runtimeService.stopHeartbeat();
       });
 
       // Optional background WhatsApp connection
       try {
         import('./services/whatsappClient.js').then(({ whatsAppClient }) => {
-          if (whatsAppClient && typeof whatsAppClient.connect === 'function') {
+          if (!lifecycle.signal.aborted && whatsAppClient && typeof whatsAppClient.connect === 'function') {
             whatsAppClient.connect().catch(() => {});
           }
         }).catch(() => {});
       } catch (e) {}
     } catch (err) {
+      this.disconnectedCallback();
       console.warn('[MITRA Error Boundary] Caught companion lifecycle error:', err);
     }
   }
 
-  render() {
+  disconnectedCallback() {
+    const lifecycle = this.lifecycle;
+    if (!lifecycle) return;
+    this.lifecycle = null;
+    mountedCompanions.delete(this);
+    lifecycle.dispose();
+    if (!mountedCompanions.size) runtimeService.stopHeartbeat();
+    this.shadowRoot.querySelectorAll('video').forEach((video) => video.pause());
+    this.shadowRoot.replaceChildren();
+    this.style.removeProperty('--mitra-keyboard-inset');
+    this.removeAttribute('keyboard-visible');
+    this.removeAttribute('panel-visible');
+  }
+
+  observeKeyboardViewport(signal) {
+    const viewport = window.visualViewport;
+    if (this.getAttribute('host-app') !== 'uniguru' || !viewport) return;
+
+    const update = () => {
+      if (signal.aborted) return;
+      const input = this.shadowRoot.activeElement;
+      const inset = input?.id === 'chat-input' && viewport.scale === 1
+        ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
+        : 0;
+      this.toggleAttribute('keyboard-visible', inset > 0);
+      this.style.setProperty('--mitra-keyboard-inset', `${inset}px`);
+    };
+    viewport.addEventListener('resize', update, { signal });
+    viewport.addEventListener('scroll', update, { signal });
+    this.shadowRoot.addEventListener('focusin', update, { signal });
+    this.shadowRoot.addEventListener('focusout', () => queueMicrotask(update), { signal });
+  }
+
+  render(lifecycle) {
+    const { signal } = lifecycle;
+    const eventBus = lifecycle.bus(sharedEventBus);
     // Resolve stylesheet path: prefer the `stylesheet-path` attribute, fallback to URL depth detection
     const attrPath = this.getAttribute('stylesheet-path');
     const autoPrefx = window.location.pathname.includes('/pages/') ? '../' : './';
@@ -97,9 +143,10 @@ class MitraCompanion extends HTMLElement {
     this.shadowRoot.appendChild(shell);
 
     const setFloatingDefaultPosition = () => {
+      const priority = this.getAttribute('host-app') === 'uniguru' ? '' : 'important';
       shell.style.removeProperty('inset');
-      shell.style.setProperty('bottom', '24px', 'important');
-      shell.style.setProperty('right', '24px', 'important');
+      shell.style.setProperty('bottom', 'var(--mitra-anchor-bottom, 24px)', priority);
+      shell.style.setProperty('right', 'var(--mitra-anchor-right, var(--mitra-floating-right, 24px))', priority);
       shell.style.setProperty('top', 'auto', 'important');
       shell.style.setProperty('left', 'auto', 'important');
       shell.style.setProperty('position', 'fixed', 'important');
@@ -138,10 +185,10 @@ class MitraCompanion extends HTMLElement {
     eventBus.on('drawer.closed', () => handleDrawerState(false));
     window.addEventListener('mitra:drawer-state-changed', (e) => {
       handleDrawerState(e.detail?.open, e.detail?.width || 380);
-    });
+    }, { signal });
 
     // Global Notifications
-    const notificationCenter = new NotificationCenter(eventBus);
+    const notificationCenter = new NotificationCenter(eventBus, lifecycle);
     shell.appendChild(notificationCenter.element);
 
     // Dock Controller
@@ -150,32 +197,41 @@ class MitraCompanion extends HTMLElement {
     const hideFab = this.hasAttribute('hide-fab') || this.getAttribute('hide-fab') === 'true';
 
     // Main Window
-    const mitraWindow = new MITRAWindow(runtimeService, eventBus, dockController);
+    const mitraWindow = new MITRAWindow(runtimeService, eventBus, dockController, lifecycle);
 
     // Listen to WhatsApp connection changes if client is available (safe dynamic import)
     try {
       import('./services/whatsappClient.js')
         .then((mod) => {
           const client = mod?.whatsAppClient || mod?.default;
-          if (client && typeof client.subscribe === 'function') {
-            client.subscribe((waState) => {
-              if (mitraWindow && mitraWindow.header) {
-                mitraWindow.header.setWhatsAppConnected(Boolean(waState?.isReady));
-              }
-            });
+          if (!signal.aborted && client && typeof client.subscribe === 'function') {
+            lifecycle.add(client.subscribe((waState) => {
+              mitraWindow.header.setWhatsAppConnected(Boolean(waState?.isReady));
+            }));
           }
         })
         .catch(() => {});
     } catch (_) {}
 
     // Avatar customization modal setup (instantiated BEFORE event wiring to avoid TDZ ReferenceError)
-    const avatarModal = new AvatarModal(eventBus, contextStore);
+    const avatarModal = new AvatarModal(eventBus, contextStore, lifecycle);
     mitraWindow.element.appendChild(avatarModal.element);
-    window.__MITRA_OPEN_AVATAR__ = () => {
+    mitraWindow.element.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (avatarModal.isOpen || mitraWindow.launcher.isOpen() || window.__mitra_notif_drawer?.isOpen) return;
+      if (mitraWindow.settingsModal?.element.style.display === 'flex' ||
+          mitraWindow.whatsAppModal?.element.style.display === 'flex') return;
+      event.preventDefault();
+      event.stopPropagation();
+      mitraWindow.minimize();
+    });
+    const openAvatar = () => {
+      if (signal.aborted) return;
       mitraWindow.expand();
       avatarModal.open();
     };
-    window.__mitra_open_avatar_modal = window.__MITRA_OPEN_AVATAR__;
+    lifecycle.publish('__MITRA_OPEN_AVATAR__', openAvatar);
+    lifecycle.publish('__mitra_open_avatar_modal', openAvatar);
 
     avatarModal.onClose = () => {
       // When avatar modal closes, keep the chatbot expanded only if it wasn't minimized!
@@ -193,27 +249,34 @@ class MitraCompanion extends HTMLElement {
 
     // FAB & Chatbot Window Logic
     const openWindow = () => {
+      if (signal.aborted) return;
+      const openedFromLauncher = this.shadowRoot.activeElement === mitraButton.element;
       shell.style.setProperty('display', 'flex', 'important');
-      shell.style.setProperty('pointer-events', 'auto', 'important');
+      shell.style.setProperty('pointer-events', 'var(--mitra-shell-pointer-events, auto)', 'important');
       shell.style.setProperty('z-index', '9999999', 'important');
+      mitraButton.element.setAttribute('aria-expanded', 'true');
+      mitraButton.hide();
+      mitraWindow.expand();
       if (contextStore.getDockMode() === 'floating') {
         if (!shell.style.left || shell.style.left === 'auto') {
           setFloatingDefaultPosition();
         } else {
           const parsedLeft = parseFloat(shell.style.left);
           const parsedTop = parseFloat(shell.style.top);
+          const panel = mitraWindow.element.getBoundingClientRect();
           if (!isNaN(parsedLeft)) {
-            shell.style.left = `${Math.max(20, Math.min(parsedLeft, window.innerWidth - 440))}px`;
+            shell.style.left = `${Math.max(0, Math.min(parsedLeft, window.innerWidth - panel.width))}px`;
           }
           if (!isNaN(parsedTop)) {
-            shell.style.top = `${Math.max(20, Math.min(parsedTop, window.innerHeight - 680))}px`;
+            shell.style.top = `${Math.max(0, Math.min(parsedTop, window.innerHeight - panel.height))}px`;
           }
           shell.style.setProperty('bottom', 'auto', 'important');
           shell.style.setProperty('right', 'auto', 'important');
         }
       }
-      mitraButton.hide();
-      mitraWindow.expand();
+      if (openedFromLauncher) {
+        mitraWindow.header.element.querySelector('#btn-minimize')?.focus({ preventScroll: true });
+      }
       this.style.setProperty('pointer-events', 'none', 'important');
       if (contextStore.setWindowState) contextStore.setWindowState('expanded');
       window.dispatchEvent(new CustomEvent('mitra:orb-state-changed', { detail: { open: true } }));
@@ -221,7 +284,7 @@ class MitraCompanion extends HTMLElement {
 
     const mitraButton = new MITRAButton(() => {
       openWindow();
-    });
+    }, eventBus, signal);
 
     // Double-click orb to reset to canonical bottom-right corner
     mitraButton.element.addEventListener('dblclick', (e) => {
@@ -239,17 +302,19 @@ class MitraCompanion extends HTMLElement {
     }
 
     // Wire up events
-    mitraWindow.onMinimize = () => {
+    mitraWindow.onMinimize = (hadFocus) => {
       avatarModal.close(false);
+      mitraButton.element.setAttribute('aria-expanded', 'false');
       if (contextStore.setWindowState) contextStore.setWindowState('minimized');
       if (!hideFab) {
         shell.style.setProperty('display', 'flex', 'important');
-        shell.style.setProperty('pointer-events', 'auto', 'important');
+        shell.style.setProperty('pointer-events', 'var(--mitra-shell-pointer-events, auto)', 'important');
         shell.style.setProperty('z-index', '9999999', 'important');
         mitraButton.show();
         if (contextStore.getDockMode() === 'floating' && (!shell.style.left || shell.style.left === 'auto')) {
           setFloatingDefaultPosition();
         }
+        if (hadFocus) mitraButton.element.focus({ preventScroll: true });
       } else {
         mitraButton.hide();
       }
@@ -258,6 +323,7 @@ class MitraCompanion extends HTMLElement {
     };
 
     const toggleWindow = () => {
+      if (signal.aborted) return;
       const isExpanded =
         mitraWindow.state === 'expanded' ||
         mitraWindow.element.classList.contains('expanded') ||
@@ -273,16 +339,17 @@ class MitraCompanion extends HTMLElement {
     };
 
     const doMinimize = () => {
+      if (signal.aborted) return;
       avatarModal.close(false);
       mitraWindow.minimize();
     };
 
-    window.__MITRA_TOGGLE_ORB__ = toggleWindow;
-    window.__MITRA_EXPAND__ = openWindow;
-    window.__MITRA_MINIMIZE__ = doMinimize;
+    lifecycle.publish('__MITRA_TOGGLE_ORB__', toggleWindow);
+    lifecycle.publish('__MITRA_EXPAND__', openWindow);
+    lifecycle.publish('__MITRA_MINIMIZE__', doMinimize);
     eventBus.on('companion.toggle', toggleWindow);
-    window.addEventListener('mitra:toggle-orb', toggleWindow);
-    window.addEventListener('mitra:minimize-orb', doMinimize);
+    window.addEventListener('mitra:toggle-orb', toggleWindow, { signal });
+    window.addEventListener('mitra:minimize-orb', doMinimize, { signal });
 
     // Window initial state:
     this.style.setProperty('pointer-events', 'none', 'important');
@@ -291,18 +358,17 @@ class MitraCompanion extends HTMLElement {
       mitraWindow.minimize();
       mitraButton.hide();
       if (contextStore.setWindowState) contextStore.setWindowState('minimized');
-      window.dispatchEvent(new CustomEvent('mitra:orb-state-changed', { detail: { open: false } }));
     } else if (savedState === 'minimized') {
       shell.style.setProperty('display', 'flex', 'important');
-      shell.style.setProperty('pointer-events', 'auto', 'important');
+      shell.style.setProperty('pointer-events', 'var(--mitra-shell-pointer-events, auto)', 'important');
       shell.style.setProperty('z-index', '9999999', 'important');
       mitraWindow.minimize();
       mitraButton.show();
-      window.dispatchEvent(new CustomEvent('mitra:orb-state-changed', { detail: { open: false } }));
     } else {
       shell.style.setProperty('display', 'flex', 'important');
-      shell.style.setProperty('pointer-events', 'auto', 'important');
+      shell.style.setProperty('pointer-events', 'var(--mitra-shell-pointer-events, auto)', 'important');
       shell.style.setProperty('z-index', '9999999', 'important');
+      mitraButton.element.setAttribute('aria-expanded', 'true');
       mitraButton.hide();
       mitraWindow.expand();
       window.dispatchEvent(new CustomEvent('mitra:orb-state-changed', { detail: { open: true } }));
@@ -314,7 +380,8 @@ class MitraCompanion extends HTMLElement {
     eventBus.on('notification.received', () => mitraButton.setThinking(false));
 
     // Drag-and-drop tracking
-    let isDragging = false;
+    let cancelDrag;
+    lifecycle.add(() => cancelDrag?.());
     let startX = 0;
     let startY = 0;
     let initialLeft = 0;
@@ -322,11 +389,14 @@ class MitraCompanion extends HTMLElement {
 
     const startDrag = (e) => {
       if (contextStore.getDockMode() !== 'floating') return;
-      if (e.target.closest('button') || e.target.closest('input') || e.target.closest('select') || e.target.closest('.mitra-header-avatar')) {
+      if (e.currentTarget !== mitraButton.element && e.target.closest('button, input, select, .mitra-header-avatar')) {
         return;
       }
 
-      isDragging = true;
+      if (cancelDrag) return;
+      const drag = new AbortController();
+      const body = document.body;
+      const previousUserSelect = body?.style.userSelect;
       const rect = shell.getBoundingClientRect();
       initialLeft = rect.left;
       initialTop = rect.top;
@@ -334,10 +404,10 @@ class MitraCompanion extends HTMLElement {
       startY = e.clientY;
 
       shell.style.transition = 'none';
-      if (document.body) document.body.style.userSelect = 'none';
+      if (body) body.style.userSelect = 'none';
 
       const doDrag = (moveEvt) => {
-        if (!isDragging) return;
+        if (drag.signal.aborted) return;
         const dx = moveEvt.clientX - startX;
         const dy = moveEvt.clientY - startY;
 
@@ -356,18 +426,14 @@ class MitraCompanion extends HTMLElement {
         shell.style.right = 'auto';
       };
 
-      const stopDrag = () => {
-        if (!isDragging) return;
-        isDragging = false;
-
+      cancelDrag = () => {
+        drag.abort();
+        cancelDrag = null;
         shell.style.transition = '';
-        if (document.body) document.body.style.userSelect = '';
-
-        window.removeEventListener('pointermove', doDrag);
-        window.removeEventListener('pointerup', stopDrag);
-        window.removeEventListener('mousemove', doDrag);
-        window.removeEventListener('mouseup', stopDrag);
-
+        if (body) body.style.userSelect = previousUserSelect;
+      };
+      const stopDrag = () => {
+        cancelDrag?.();
         if (shell.style.left && shell.style.top) {
           contextStore.setPosition({
             left: shell.style.left,
@@ -376,10 +442,13 @@ class MitraCompanion extends HTMLElement {
         }
       };
 
-      window.addEventListener('pointermove', doDrag);
-      window.addEventListener('pointerup', stopDrag);
-      window.addEventListener('mousemove', doDrag);
-      window.addEventListener('mouseup', stopDrag);
+      const options = { signal: drag.signal };
+      window.addEventListener('pointermove', doDrag, options);
+      window.addEventListener('pointerup', stopDrag, options);
+      window.addEventListener('mousemove', doDrag, options);
+      window.addEventListener('mouseup', stopDrag, options);
+      window.addEventListener('pointercancel', cancelDrag, options);
+      window.addEventListener('blur', cancelDrag, options);
     };
 
     mitraButton.element.addEventListener('pointerdown', (e) => {
@@ -410,10 +479,11 @@ class MitraCompanion extends HTMLElement {
           shell.style.top = `${newTop}px`;
         }
       }
-    });
+    }, { signal });
 
     // Append to shell
     shell.appendChild(mitraWindow.element);
+    this.toggleAttribute('panel-visible', mitraWindow.state === 'expanded');
     shell.appendChild(mitraButton.element);
   }
 }

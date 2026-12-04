@@ -5,18 +5,18 @@ import { faHeart, faDownload, faTrash, faExclamationTriangle, faCheck } from '@f
 
 const BubblyButtonDemo: React.FC = () => {
   return (
-    <div className="relative">
+    <main lang="en" className="relative min-h-screen pl-4 pr-[4.75rem] pb-24 pt-8 sm:px-6 sm:pt-12">
       {/* Demo Container */}
       <div className="relative z-10 max-w-4xl mx-auto">
-        <h1 className="text-4xl font-bold text-white text-center mb-8">
+        <h1 className="ui-title mb-8 text-center">
           Bubbly Button Showcase
         </h1>
         
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           
           {/* Primary Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Primary</h3>
+          <div className="ui-card p-5 sm:p-6">
+            <h2 className="mb-4 text-xl font-semibold">Primary</h2>
             <div className="space-y-4">
               <BubblyButton variant="primary">
                 Click Me!
@@ -32,8 +32,8 @@ const BubblyButtonDemo: React.FC = () => {
           </div>
 
           {/* Secondary Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Secondary</h3>
+          <div className="ui-card p-5 sm:p-6">
+            <h2 className="mb-4 text-xl font-semibold">Secondary</h2>
             <div className="space-y-4">
               <BubblyButton variant="secondary">
                 Sign Up
@@ -49,8 +49,8 @@ const BubblyButtonDemo: React.FC = () => {
           </div>
 
           {/* Success Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Success</h3>
+          <div className="ui-card p-5 sm:p-6">
+            <h2 className="mb-4 text-xl font-semibold">Success</h2>
             <div className="space-y-4">
               <BubblyButton variant="success">
                 Save Changes
@@ -66,8 +66,8 @@ const BubblyButtonDemo: React.FC = () => {
           </div>
 
           {/* Warning Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Warning</h3>
+          <div className="ui-card p-5 sm:p-6">
+            <h2 className="mb-4 text-xl font-semibold">Warning</h2>
             <div className="space-y-4">
               <BubblyButton variant="warning">
                 Proceed
@@ -83,8 +83,8 @@ const BubblyButtonDemo: React.FC = () => {
           </div>
 
           {/* Danger Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Danger</h3>
+          <div className="ui-card p-5 sm:p-6">
+            <h2 className="mb-4 text-xl font-semibold">Danger</h2>
             <div className="space-y-4">
               <BubblyButton variant="danger">
                 Delete
@@ -100,8 +100,8 @@ const BubblyButtonDemo: React.FC = () => {
           </div>
 
           {/* Disabled States */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Disabled</h3>
+          <div className="ui-card p-5 sm:p-6">
+            <h2 className="mb-4 text-xl font-semibold">Disabled</h2>
             <div className="space-y-4">
               <BubblyButton variant="primary" disabled>
                 Disabled Primary
@@ -118,18 +118,18 @@ const BubblyButtonDemo: React.FC = () => {
         </div>
 
         <div className="mt-12 text-center">
-          <p className="text-gray-400 text-lg mb-4">
+          <p className="ui-muted mb-4 text-base">
             ✨ Click any button to see tiny star-like bubbles sparkle!
           </p>
-          <p className="text-gray-500 text-sm mb-2">
+          <p className="ui-muted mb-2 text-sm">
             🌟 Features: Subtle hover effects, tiny star bubbles (2-6px), and smooth GSAP animations
           </p>
-          <p className="text-gray-500 text-sm">
+          <p className="ui-muted break-words text-sm">
             Inspired by the CodePen: https://codepen.io/nourabusoud/pen/ypZzMM
           </p>
         </div>
       </div>
-    </div>
+    </main>
   );
 };
 

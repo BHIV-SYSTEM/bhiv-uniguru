@@ -1,11 +1,14 @@
-import React from 'react';
+import { useId, useState } from "react";
+import type { ChangeEvent } from "react";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faEye, faEyeSlash } from "@fortawesome/free-solid-svg-icons";
 
 interface AuthInputProps {
-  type: 'text' | 'email' | 'password';
+  type: "text" | "email" | "password";
   name: string;
   placeholder: string;
   value: string;
-  onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onChange: (e: ChangeEvent<HTMLInputElement>) => void;
   required?: boolean;
   error?: string;
   disabled?: boolean;
@@ -14,7 +17,7 @@ interface AuthInputProps {
   label?: string;
 }
 
-const AuthInput: React.FC<AuthInputProps> = ({
+export default function AuthInput({
   type,
   name,
   placeholder,
@@ -24,26 +27,27 @@ const AuthInput: React.FC<AuthInputProps> = ({
   error,
   disabled = false,
   autoComplete,
-  className = '',
-  label
-}) => {
-
+  className = "",
+  label,
+}: AuthInputProps) {
+  const inputId = useId();
+  const errorId = `${inputId}-error`;
+  const [showPassword, setShowPassword] = useState(false);
+  const isPassword = type === "password";
+  const passwordLabel = label?.toLowerCase() ?? "password";
 
   return (
-    <div className={`${className}`}>
-      {/* Label (matching CodePen style) */}
+    <div className={`auth-field ${className}`}>
       {label && (
-        <label className="
-          block mt-[16px] sm:mt-[30px] text-[13px] sm:text-[16px] font-medium
-          text-glass font-poppins tracking-[0.5px]
-        ">
+        <label htmlFor={inputId} className="ui-label">
           {label}
         </label>
       )}
 
-      <div className="relative">
+      <div className="auth-field-control">
         <input
-          type={type}
+          id={inputId}
+          type={isPassword && showPassword ? "text" : type}
           name={name}
           placeholder={placeholder}
           value={value}
@@ -51,32 +55,31 @@ const AuthInput: React.FC<AuthInputProps> = ({
           required={required}
           disabled={disabled}
           autoComplete={autoComplete}
-          className={`
-            block h-[42px] sm:h-[50px] w-full mt-1 sm:mt-2
-            bg-glass-input
-            rounded-[3px]
-            px-[8px] sm:px-[10px] py-0
-            text-[13px] sm:text-[14px] font-light
-            text-glass placeholder:text-placeholder
-            font-poppins tracking-[0.5px]
-            outline-none border-none
-            transition-all duration-200
-            disabled:opacity-50 disabled:cursor-not-allowed
-            touch-target
-          `}
+          autoCapitalize={isPassword ? "none" : undefined}
+          spellCheck={isPassword ? false : undefined}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          className={isPassword ? "ui-input auth-password-input" : "ui-input"}
         />
-
-
+        {isPassword && (
+          <button
+            type="button"
+            className="ui-button ui-button--icon ui-button--ghost auth-password-toggle"
+            aria-label={`Show ${passwordLabel}`}
+            aria-controls={inputId}
+            aria-pressed={showPassword}
+            title={`${showPassword ? "Hide" : "Show"} ${passwordLabel}`}
+            disabled={disabled}
+            onClick={() => setShowPassword((visible) => !visible)}
+          >
+            <FontAwesomeIcon icon={showPassword ? faEyeSlash : faEye} aria-hidden="true" />
+          </button>
+        )}
       </div>
 
-      {/* Error Message */}
-      {error && (
-        <p className="text-red-400 text-xs sm:text-sm font-medium mt-2 font-poppins animate-mobile-slide-up">
-          {error}
-        </p>
-      )}
+      <div aria-live="polite" aria-atomic="true">
+        {error && <p id={errorId} className="ui-field-error">{error}</p>}
+      </div>
     </div>
   );
-};
-
-export default AuthInput;
+}

@@ -1,12 +1,16 @@
 import { controlPlane, getApiBaseUrl } from '../services/controlPlane.js';
+import { clearMitraToken, readMitraToken } from '../services/mitraCredentials.js';
 import { MITRA_CANONICAL_AVATAR_DATA_URL, getActiveMitraAvatar, renderAvatarElement } from '../services/avatarHelper.js';
 
 export class ConversationPanel {
-  constructor(eventBus, contextStore) {
+  constructor(eventBus, contextStore, lifecycle) {
+    this.lifecycle = lifecycle;
     this.element = document.createElement('div');
     this.element.className = 'mitra-chat';
     this.element.id = 'chat-container';
     this.element.setAttribute('tabindex', '0');
+    this.element.setAttribute('role', 'region');
+    this.element.setAttribute('aria-label', 'MITRA conversation');
     this.eventBus = eventBus;
     this.contextStore = contextStore;
 
@@ -72,7 +76,7 @@ export class ConversationPanel {
             b.style.removeProperty('box-shadow');
           }
         });
-      });
+      }, { signal: lifecycle.signal });
     }
 
     if (eventBus) {
@@ -100,7 +104,7 @@ export class ConversationPanel {
           if (msg) {
             this.addMitraMessage(msg, new Date(), 'calendar', [], null);
           }
-        });
+        }, { signal: lifecycle.signal });
       }
 
       // Real-time listener: when a user message is sent
@@ -177,7 +181,9 @@ export class ConversationPanel {
     const hero = document.createElement('div');
     hero.className = 'mitra-hero-banner';
     
-    const badgeContainer = document.createElement('div');
+    const badgeContainer = document.createElement('button');
+    badgeContainer.type = 'button';
+    badgeContainer.setAttribute('aria-label', 'Change MITRA avatar');
     badgeContainer.className = 'mitra-hero-badge-container';
     badgeContainer.style.cursor = 'pointer';
     badgeContainer.setAttribute('title', 'Click to change avatar');
@@ -197,12 +203,12 @@ export class ConversationPanel {
 
     const title = document.createElement('div');
     title.className = 'mitra-hero-title';
-    title.textContent = 'MITRA AI COMPANION';
+    title.textContent = 'MITRA Companion';
     hero.appendChild(title);
 
     const sub = document.createElement('div');
     sub.className = 'mitra-hero-sub';
-    sub.textContent = 'Universal Intelligence • Connected & Ready';
+    sub.textContent = 'Your companion in the BHIV ecosystem';
     hero.appendChild(sub);
 
     this.element.prepend(hero);
@@ -240,18 +246,21 @@ export class ConversationPanel {
         return;
       }
       
-      const token = localStorage.getItem('authToken') || localStorage.getItem('token');
+      const token = readMitraToken();
       const headers = { 'X-API-Key': 'bhiv-enterprise-key' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch(`${getApiBaseUrl()}/api/companion/greeting/${encodeURIComponent(userId)}`, { headers });
+      if (this.lifecycle?.signal.aborted) return;
       if (res.ok) {
         const data = await res.json();
+        if (this.lifecycle?.signal.aborted) return;
         this.addMitraMessage(data.greeting || data.message || defaultGreeting, new Date(), 'greeting', defaultActions);
       } else {
         this.addMitraMessage(defaultGreeting, new Date(), 'greeting', defaultActions);
       }
     } catch (e) {
+      if (this.lifecycle?.signal.aborted) return;
       this.addMitraMessage(defaultGreeting, new Date(), 'greeting', defaultActions);
     }
   }
@@ -275,6 +284,7 @@ export class ConversationPanel {
 
     const bubble = document.createElement('div');
     bubble.className = 'chat-bubble mitra typing-bubble';
+    bubble.setAttribute('role', 'status');
     bubble.style.cssText = 'padding:10px 14px; background:linear-gradient(135deg, rgba(32, 35, 45, 0.95), rgba(24, 26, 34, 0.98)); border:1px solid rgba(108, 92, 231, 0.35); border-radius:4px 16px 16px 16px; display:inline-flex; align-items:center; gap:10px; box-shadow:0 0 12px rgba(108, 92, 231, 0.2);';
     bubble.innerHTML = `
       <div class="typing-dots">
@@ -409,7 +419,7 @@ export class ConversationPanel {
         } else {
           speakerBtn.style.color = '#00e676';
           controlPlane.speakText(text, true);
-          setTimeout(() => { if (speakerBtn) speakerBtn.style.color = ''; }, 6000);
+          this.lifecycle.timeout(() => { if (speakerBtn) speakerBtn.style.color = ''; }, 6000);
         }
       });
     }
@@ -432,6 +442,7 @@ export class ConversationPanel {
         const remId = e.target.getAttribute('data-id');
         e.target.textContent = 'Deleting...';
         const success = await controlPlane.deleteReminder(remId);
+        if (this.lifecycle.signal.aborted) return;
         if (success) {
           e.target.parentElement.style.opacity = '0.5';
           e.target.textContent = 'Deleted from DB ✓';
@@ -1414,7 +1425,7 @@ export class ConversationPanel {
         } else {
           capSpeakerBtn.style.color = '#00e676';
           controlPlane.speakText(resultText || capability, true);
-          setTimeout(() => { if (capSpeakerBtn) capSpeakerBtn.style.color = ''; }, 6000);
+          this.lifecycle.timeout(() => { if (capSpeakerBtn) capSpeakerBtn.style.color = ''; }, 6000);
         }
       });
     }
@@ -1427,11 +1438,13 @@ export class ConversationPanel {
         const textToCopy = textEl ? textEl.textContent : (resultText || '');
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(textToCopy).then(() => {
+            if (this.lifecycle.signal.aborted) return;
             copyOcrBtn.textContent = '✅ Copied!';
-            setTimeout(() => { copyOcrBtn.textContent = '📋 Copy Text'; }, 2000);
+            this.lifecycle.timeout(() => { copyOcrBtn.textContent = '📋 Copy Text'; }, 2000);
           }).catch(() => {
+            if (this.lifecycle.signal.aborted) return;
             copyOcrBtn.textContent = '✅ Copied!';
-            setTimeout(() => { copyOcrBtn.textContent = '📋 Copy Text'; }, 2000);
+            this.lifecycle.timeout(() => { copyOcrBtn.textContent = '📋 Copy Text'; }, 2000);
           });
         }
       });
@@ -1462,6 +1475,7 @@ export class ConversationPanel {
         confirmSendBtn.disabled = true;
         try {
           const res = await controlPlane.confirmCommunicationAction(actionId);
+          if (this.lifecycle.signal.aborted) return;
           if (res.status === 'sent' || res.status === 'success') {
             const badge = card.querySelector('.email-status-badge');
             if (badge) {
@@ -1504,6 +1518,7 @@ export class ConversationPanel {
                     }
                   } catch (e) {
                     alert('Could not start Google connection: ' + e.message);
+                    if (this.lifecycle?.signal.aborted) return;
                     connBtn.textContent = 'Connect Google Account';
                   }
                 });
@@ -1519,6 +1534,7 @@ export class ConversationPanel {
             }
           }
         } catch (err) {
+          if (this.lifecycle.signal.aborted) return;
           confirmSendBtn.textContent = '✅ Confirm & Send via Gmail';
           confirmSendBtn.disabled = false;
           const parent = confirmSendBtn.parentElement;
@@ -1539,11 +1555,12 @@ export class ConversationPanel {
         cancelSendBtn.textContent = 'Cancelling...';
         try {
           await controlPlane.cancelCommunicationAction(actionId);
+          if (this.lifecycle.signal.aborted) return;
           if (cancelSendBtn.parentElement) {
             cancelSendBtn.parentElement.innerHTML = '<div style="color:#a1a1aa; font-size:11px;">Cancelled</div>';
           }
         } catch (e) {
-          if (cancelSendBtn.parentElement) cancelSendBtn.parentElement.remove();
+          if (!this.lifecycle.signal.aborted) cancelSendBtn.parentElement?.remove();
         }
       });
     }
@@ -1557,6 +1574,7 @@ export class ConversationPanel {
         confirmWaSendBtn.disabled = true;
         try {
           const res = await controlPlane.confirmCommunicationAction(actionId);
+          if (this.lifecycle.signal.aborted) return;
           if (res.status === 'sent' || res.status === 'success') {
             const badge = card.querySelector('.wa-status-badge');
             if (badge) {
@@ -1609,6 +1627,7 @@ export class ConversationPanel {
             }
           }
         } catch (err) {
+          if (this.lifecycle.signal.aborted) return;
           confirmWaSendBtn.textContent = '✅ Confirm & Send via WhatsApp';
           confirmWaSendBtn.disabled = false;
           const parent = confirmWaSendBtn.parentElement;
@@ -1629,11 +1648,12 @@ export class ConversationPanel {
         cancelWaSendBtn.textContent = 'Cancelling...';
         try {
           await controlPlane.cancelCommunicationAction(actionId);
+          if (this.lifecycle.signal.aborted) return;
           if (cancelWaSendBtn.parentElement) {
             cancelWaSendBtn.parentElement.innerHTML = '<div style="color:#a1a1aa; font-size:11px;">🚫 WhatsApp dispatch cancelled.</div>';
           }
         } catch (e) {
-          if (cancelWaSendBtn.parentElement) cancelWaSendBtn.parentElement.remove();
+          if (!this.lifecycle.signal.aborted) cancelWaSendBtn.parentElement?.remove();
         }
       });
     }
@@ -1648,6 +1668,7 @@ export class ConversationPanel {
             window.open(res.url, 'google_oauth', 'width=580,height=680,menubar=no,toolbar=no');
           }
         } catch (err) {
+          if (this.lifecycle?.signal.aborted) return;
           alert('Could not start Google connection: ' + err.message);
           connectGoogleInlineBtn.textContent = 'Connect Google Workspace';
         }
@@ -1659,11 +1680,13 @@ export class ConversationPanel {
       copyTransBtn.addEventListener('click', () => {
         const textToCopy = copyTransBtn.getAttribute('data-text') || '';
         navigator.clipboard.writeText(textToCopy).then(() => {
+          if (this.lifecycle.signal.aborted) return;
           copyTransBtn.textContent = '✅ Copied!';
-          setTimeout(() => { copyTransBtn.textContent = '📋 Copy Translation'; }, 2000);
+          this.lifecycle.timeout(() => { copyTransBtn.textContent = '📋 Copy Translation'; }, 2000);
         }).catch(() => {
+          if (this.lifecycle.signal.aborted) return;
           copyTransBtn.textContent = '✅ Copied!';
-          setTimeout(() => { copyTransBtn.textContent = '📋 Copy Translation'; }, 2000);
+          this.lifecycle.timeout(() => { copyTransBtn.textContent = '📋 Copy Translation'; }, 2000);
         });
       });
     }
@@ -1708,7 +1731,7 @@ export class ConversationPanel {
           try {
             const userId = this.contextStore ? this.contextStore.getUserId() : 'anonymous';
             const headers = { 'Content-Type': 'application/json', 'X-API-Key': 'bhiv-enterprise-key' };
-            const token = localStorage.getItem('authToken') || localStorage.getItem('token');
+            const token = readMitraToken();
             if (token) headers['Authorization'] = `Bearer ${token}`;
             
             await fetch(`${getApiBaseUrl()}/api/pages/tasks/update?task_id=${encodeURIComponent(taskId)}&status=${newStatus}&user_id=${encodeURIComponent(userId)}`, {
@@ -1717,10 +1740,10 @@ export class ConversationPanel {
             });
             // If completed, optionally remove from UI after 1 second
             if (newStatus === 'completed' && row) {
-              setTimeout(() => {
+              this.lifecycle.timeout(() => {
                 row.style.transition = 'opacity 0.3s ease';
                 row.style.opacity = '0';
-                setTimeout(() => row.remove(), 300);
+                this.lifecycle.timeout(() => row.remove(), 300);
               }, 1000);
             }
           } catch (err) {
@@ -1788,7 +1811,7 @@ export class ConversationPanel {
           
           btn.textContent = '✓ Saved!';
           btn.style.background = '#22c55e';
-          setTimeout(() => {
+          this.lifecycle.timeout(() => {
             btn.textContent = 'Set Email';
             btn.style.background = '#6C5CE7';
           }, 2000);
@@ -1837,8 +1860,9 @@ export class ConversationPanel {
           if (res.ok) {
             const blob = await res.blob();
             triggerDownload(blob, filename);
+            if (this.lifecycle.signal.aborted) return;
             downloadImgBtn.innerHTML = '✅ Downloaded!';
-            setTimeout(() => {
+            this.lifecycle.timeout(() => {
               downloadImgBtn.innerHTML = origHtml;
               downloadImgBtn.disabled = false;
             }, 2500);
@@ -1862,30 +1886,33 @@ export class ConversationPanel {
               canvas.toBlob((b) => {
                 if (b) {
                   triggerDownload(b, filename);
-                  downloadImgBtn.innerHTML = '✅ Downloaded!';
                 } else {
                   window.open(rawUrl, '_blank');
-                  downloadImgBtn.innerHTML = origHtml;
                 }
-                setTimeout(() => {
+                if (this.lifecycle.signal.aborted) return;
+                downloadImgBtn.innerHTML = b ? '✅ Downloaded!' : origHtml;
+                this.lifecycle.timeout(() => {
                   downloadImgBtn.innerHTML = origHtml;
                   downloadImgBtn.disabled = false;
                 }, 2500);
               }, 'image/jpeg', 0.95);
             } catch (err) {
               window.open(rawUrl, '_blank');
+              if (this.lifecycle.signal.aborted) return;
               downloadImgBtn.innerHTML = origHtml;
               downloadImgBtn.disabled = false;
             }
           };
           img.onerror = () => {
             window.open(rawUrl, '_blank');
+            if (this.lifecycle.signal.aborted) return;
             downloadImgBtn.innerHTML = origHtml;
             downloadImgBtn.disabled = false;
           };
           img.src = rawUrl;
         } catch (canvasErr) {
           window.open(rawUrl, '_blank');
+          if (this.lifecycle.signal.aborted) return;
           downloadImgBtn.innerHTML = origHtml;
           downloadImgBtn.disabled = false;
         }
@@ -1930,16 +1957,14 @@ export class ConversationPanel {
   }
 
   addCapabilityErrorCard(capability, errorText, data = {}) {
+    const credential = readMitraToken();
+    const message = String(errorText).replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[redacted]');
     const isAuthErr = String(errorText).includes('401') || String(errorText).toLowerCase().includes('unauthorized') || String(errorText).toLowerCase().includes('token');
-    if (isAuthErr && typeof localStorage !== 'undefined') {
-      localStorage.removeItem('token');
-      localStorage.removeItem('authToken');
-      localStorage.removeItem('jwt');
-      localStorage.removeItem('mitra_auth_token');
-    }
+    if (isAuthErr) clearMitraToken(credential);
 
     const card = document.createElement('div');
     card.className = 'chat-bubble mitra capability-widget failure';
+    card.setAttribute('aria-live', 'polite');
     card.style.background = 'rgba(35, 15, 15, 0.95)';
     card.style.border = '1px solid rgba(255, 59, 48, 0.4)';
     card.style.maxWidth = '92%';
@@ -1955,7 +1980,7 @@ export class ConversationPanel {
         <div style="font-weight:700; font-size:13px; color:#ff453a; display:flex; align-items:center; gap:6px;">⚠️ ${this.escapeHtml(capUpper)} ${isAuthErr ? 'AUTHENTICATION NEEDED' : 'EXECUTION FAILED'}</div>
         <span style="font-size:10px; background:rgba(255,59,48,0.2); color:#ff453a; padding:2px 6px; border-radius:4px;">${isAuthErr ? 'Auth 401' : 'Failed'}</span>
       </div>
-      <div style="font-size:12px; color:#ff8585; margin-bottom:4px;">${this.escapeHtml(errorText)}</div>
+      <div style="font-size:12px; color:#ff8585; margin-bottom:4px;">${this.escapeHtml(message)}</div>
       ${isAuthErr ? `
         <div style="font-size:11px; color:#a29bfe; margin:6px 0;">💡 Stale login session cleaned. Connect your Google Workspace below:</div>
         <button class="btn-connect-google-inline" style="background:#4285F4; border:none; color:#fff; padding:6px 12px; border-radius:6px; font-size:11px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px; margin-bottom:6px;">
@@ -1976,6 +2001,7 @@ export class ConversationPanel {
             window.open(res.url, 'google_oauth', 'width=580,height=680,menubar=no,toolbar=no');
           }
         } catch (err) {
+          if (this.lifecycle?.signal.aborted) return;
           alert('Could not start Google connection: ' + err.message);
           connectBtn.textContent = 'Connect Google Workspace';
         }
@@ -2031,13 +2057,13 @@ export class ConversationPanel {
 
   scrollToBottom(smooth = true, force = false) {
     try {
-      requestAnimationFrame(() => {
+      this.lifecycle.frame(() => {
         if (!this.element) return;
         // If not forced, never interrupt reading if user has scrolled up
         if (!force && this.isUserScrolledUp) {
           return;
         }
-        if (smooth) {
+        if (smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
           this.element.scrollTo({
             top: this.element.scrollHeight,
             behavior: 'smooth'

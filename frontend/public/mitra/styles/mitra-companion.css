@@ -19,18 +19,20 @@
   --mitra-z-index: 9999;
 }
 
-#mitra-shell {
-  position: fixed;
-  bottom: 24px;
-  right: 24px;
-  z-index: 999999;
-  font-family: var(--mitra-font);
-  color: var(--mitra-text);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  pointer-events: auto;
-  transition: all var(--mitra-transition);
+:host([host-app="uniguru"]) {
+  /* Host navigation (50) and toasts sit above the companion. */
+  z-index: 45;
+  --mitra-floating-right: max(1rem, calc(env(safe-area-inset-right, 0px) + 0.5rem));
+  --mitra-floating-left: max(1rem, calc(env(safe-area-inset-left, 0px) + 0.5rem));
+  --mitra-floating-bottom: max(5rem, calc(env(safe-area-inset-bottom, 0px) + 1rem));
+  --mitra-host-top: max(4.5rem, calc(env(safe-area-inset-top, 0px) + 0.5rem));
+  --mitra-window-height-limit: max(0px, calc(100vh - var(--mitra-host-top) - var(--mitra-floating-bottom)));
+}
+
+@supports (height: 100dvh) {
+  :host([host-app="uniguru"]) {
+    --mitra-window-height-limit: max(0px, calc(100dvh - var(--mitra-host-top) - var(--mitra-floating-bottom)));
+  }
 }
 
 .mitra-controls {
@@ -49,6 +51,11 @@
 /* Docking Modes */
 #mitra-shell.floating {
   align-items: flex-end;
+  --mitra-anchor-bottom: var(--mitra-floating-bottom, 24px);
+}
+
+#mitra-shell.floating:has(.mitra-window.minimized) {
+  --mitra-anchor-bottom: var(--mitra-closed-bottom, var(--mitra-floating-bottom, 24px));
 }
 
 #mitra-shell.docked-right {
@@ -107,7 +114,7 @@ mitra-companion[hide-fab="true"] .mitra-fab {
   flex-direction: column;
   gap: 16px;
   pointer-events: auto;
-  transition: right 0.35s cubic-bezier(0.2, 0.9, 0.3, 1), transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1), all var(--mitra-transition);
+  transition: var(--mitra-shell-transition, right 0.35s cubic-bezier(0.2, 0.9, 0.3, 1), transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1), all var(--mitra-transition));
 }
 
 #mitra-shell.drawer-open {
@@ -155,10 +162,12 @@ mitra-companion[hide-fab="true"] #mitra-shell {
 }
 
 .mitra-fab {
-  width: 64px;
-  height: 64px;
+  width: var(--mitra-fab-size, 64px);
+  height: var(--mitra-fab-size, 64px);
   border-radius: 50%;
   background: linear-gradient(135deg, var(--mitra-accent), #4a3aff);
+  border: 0;
+  padding: 0;
   box-shadow: 0 4px 20px var(--mitra-accent-glow);
   display: flex;
   align-items: center;
@@ -167,6 +176,12 @@ mitra-companion[hide-fab="true"] #mitra-shell {
   pointer-events: auto;
   transition: transform 0.3s ease, box-shadow 0.3s ease;
   position: relative;
+}
+
+.mitra-fab:focus-visible,
+.mitra-btn:focus-visible {
+  outline: 2px solid var(--uniguru-focus-color, #d8b4fe);
+  outline-offset: 3px;
 }
 
 .mitra-fab::before {
@@ -304,6 +319,32 @@ mitra-companion[hide-fab="true"] #mitra-shell {
   width: min(650px, 94vw) !important;
   height: min(850px, calc(100vh - 40px)) !important;
   max-height: calc(100vh - 30px) !important;
+}
+
+:host([host-app="uniguru"]) .mitra-window {
+  max-width: calc(100vw - var(--mitra-floating-left) - var(--mitra-floating-right));
+  box-sizing: border-box;
+}
+
+:host([host-app="uniguru"]) #mitra-shell:is(.docked-left, .docked-right) {
+  top: var(--mitra-host-top);
+  bottom: var(--mitra-floating-bottom);
+  height: auto;
+  --mitra-shell-pointer-events: none;
+}
+
+:host([host-app="uniguru"]) #mitra-shell.docked-left {
+  left: var(--mitra-floating-left);
+  right: auto;
+}
+
+:host([host-app="uniguru"]) #mitra-shell.docked-right {
+  right: var(--mitra-floating-right);
+  left: auto;
+}
+
+:host([host-app="uniguru"]) .mitra-chat {
+  overscroll-behavior-y: contain;
 }
 
 /* Header */
@@ -1233,6 +1274,35 @@ mitra-companion[hide-fab="true"] #mitra-shell {
   #mitra-shell.docked-right .mitra-window {
     width: 100vw;
   }
+
+  :host([host-app="uniguru"]) .mitra-header,
+  :host([host-app="uniguru"]) .mitra-controls {
+    flex-wrap: wrap;
+  }
+
+  :host([host-app="uniguru"]) .mitra-controls {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mitra-fab::before,
+  .mitra-hero-banner,
+  .mitra-hero-badge-glow,
+  .chat-msg-row,
+  .typing-dots span,
+  .pulsing-brain,
+  .indicator-dot {
+    animation: none !important;
+  }
+
+  #mitra-shell,
+  .mitra-window,
+  .mitra-fab,
+  .mitra-toast {
+    transition: none;
+  }
 }
 
 /* Custom Avatar and Drag Cursors */
@@ -1608,4 +1678,263 @@ mitra-companion[hide-fab="true"] #mitra-shell {
 .mitra-whatsapp-modal-overlay {
   z-index: 99999999 !important;
   pointer-events: auto !important;
+}
+
+.mitra-legal {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 .5rem;
+  padding: .2rem 1rem .45rem;
+  color: var(--mitra-text-muted);
+  font-size: 10px;
+  border-top: 1px solid var(--mitra-border);
+}
+
+/* UniGuru companion surfaces, scoped to the embedded host. */
+:host([host-app="uniguru"]) {
+  --mitra-font: var(--ui-font-mixed, Inter, "Noto Sans Devanagari", "Nirmala UI", Mangal, system-ui, sans-serif);
+  --mitra-bg: var(--ui-surface, #151026);
+  --mitra-border: var(--ui-border, #40364f);
+  --mitra-text: var(--ui-text, #f8f7fc);
+  --mitra-text-muted: var(--ui-muted, #b9b4c9);
+  --mitra-field: var(--ui-field, #100b20);
+  --mitra-raised: var(--ui-raised, #25183e);
+  --mitra-interactive-border: var(--ui-control-border, #756688);
+  --mitra-teal: #9ee8d5;
+  --mitra-teal-dark: #173d38;
+  --mitra-panel-width: min(27rem, calc(100vw - var(--mitra-floating-left) - var(--mitra-floating-right)));
+  --mitra-panel-height: 42rem;
+  --mitra-panel-radius: var(--ui-radius-card, 1.125rem);
+  --mitra-panel-border: 1px solid var(--mitra-interactive-border);
+  --mitra-panel-shadow: 0 18px 48px rgb(0 0 0 / .45);
+  --mitra-panel-bottom: max(var(--mitra-floating-bottom), var(--mitra-chat-clearance, 0px));
+  --mitra-panel-top: var(--mitra-host-top);
+  --mitra-window-height-limit: max(0px, calc(100vh - var(--mitra-panel-top) - var(--mitra-panel-bottom)));
+  --mitra-motion: var(--ui-fast, 160ms) ease;
+}
+
+@supports (height: 100dvh) {
+  :host([host-app="uniguru"]) {
+    --mitra-window-height-limit: max(0px, calc(100dvh - var(--mitra-panel-top) - var(--mitra-panel-bottom)));
+  }
+}
+
+:host([host-app="uniguru"]) #mitra-shell.floating:has(.mitra-window.expanded) {
+  --mitra-anchor-bottom: var(--mitra-panel-bottom);
+  --mitra-anchor-right: var(--mitra-auth-expanded-right, var(--mitra-floating-right));
+}
+
+:host([host-app="uniguru"]) #mitra-shell:is(.docked-left, .docked-right) {
+  bottom: var(--mitra-panel-bottom);
+}
+
+:host([host-app="uniguru"]) :is(#mitra-shell, .mitra-window) { transition: none; }
+
+:host([host-app="uniguru"]) .mitra-fab {
+  width: var(--mitra-fab-size, 54px);
+  height: var(--mitra-fab-size, 54px);
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 1.15rem;
+  background: var(--mitra-teal-dark);
+  border: 1px solid #6eb5a4;
+  box-shadow: 0 5px 18px rgb(0 0 0 / .52);
+  color: var(--mitra-teal);
+  overflow: visible;
+  transition: background-color var(--mitra-motion), border-color var(--mitra-motion);
+}
+:host([host-app="uniguru"]) .mitra-fab:hover { background: #24524a; border-color: var(--mitra-teal); }
+:host([host-app="uniguru"]) .mitra-fab > .mitra-avatar-media { border-radius: .95rem !important; }
+:host([host-app="uniguru"]) .mitra-fab::before { content: none; }
+:host([host-app="uniguru"]) .mitra-fab.thinking { border-color: #ebc98a; }
+:host([host-app="uniguru"]) .mitra-window { backdrop-filter: none; }
+
+:host([host-app="uniguru"]) .mitra-header {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  padding: .55rem .7rem;
+  gap: .35rem .5rem;
+  background: var(--mitra-bg);
+}
+:host([host-app="uniguru"]) .mitra-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: .45rem;
+}
+:host([host-app="uniguru"]) .mitra-title-copy { display: grid; gap: .05rem; }
+:host([host-app="uniguru"]) .mitra-title-name { font: 700 1rem/1.35 var(--ui-font-heading, var(--mitra-font)); color: var(--mitra-text); }
+:host([host-app="uniguru"]) #mitra-runtime-subtitle { font-size: .75rem; line-height: 1.4; color: var(--mitra-text-muted) !important; }
+:host([host-app="uniguru"]) .mitra-status-dot { width: .45rem; height: .45rem; flex: none; background: var(--mitra-text-muted); box-shadow: none !important; }
+:host([host-app="uniguru"]) .mitra-header-avatar { margin-right: 0 !important; border-color: var(--mitra-interactive-border) !important; box-shadow: none !important; transform: none !important; }
+:host([host-app="uniguru"]) .mitra-controls { gap: .125rem; margin-inline-start: auto; }
+
+:host([host-app="uniguru"]) :is(.mitra-btn, .mitra-send, .mitra-scroll-bottom-btn, #btn-remove-img) {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  min-width: 44px !important;
+  min-height: 44px !important;
+  max-width: none !important;
+  max-height: none !important;
+  border-radius: .68rem !important;
+  color: var(--mitra-text);
+  transition: background-color var(--mitra-motion), color var(--mitra-motion);
+}
+:host([host-app="uniguru"]) .mitra-btn { background: transparent; border: 1px solid transparent; }
+:host([host-app="uniguru"]) .mitra-btn:hover { background: var(--mitra-raised); color: var(--mitra-teal); }
+:host([host-app="uniguru"]) #btn-minimize { border-color: var(--mitra-interactive-border); }
+:host([host-app="uniguru"]) #btn-minimize:hover { border-color: var(--mitra-teal); }
+:host([host-app="uniguru"]) :is(button, input, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--uniguru-focus-color, #c4b5fd);
+  outline-offset: 2px;
+}
+:host([host-app="uniguru"]) .mitra-chat:focus-visible { outline-offset: -3px; }
+
+:host([host-app="uniguru"]) .mitra-chat {
+  padding: .85rem .75rem 2.85rem;
+  gap: .8rem;
+  scrollbar-color: var(--mitra-interactive-border) transparent;
+  overflow-y: auto !important;
+}
+:host([host-app="uniguru"]) .mitra-chat > * { flex-shrink: 0; }
+:host([host-app="uniguru"]) .mitra-hero-banner {
+  margin: .1rem 0 .4rem;
+  padding: .8rem .5rem 1rem;
+  gap: .25rem;
+  border-bottom: 1px solid var(--mitra-border);
+  animation: none;
+}
+:host([host-app="uniguru"]) .mitra-hero-badge-container {
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid #6eb5a4;
+  border-radius: 50%;
+  background: var(--mitra-teal-dark);
+}
+:host([host-app="uniguru"]) .mitra-hero-badge-img { box-shadow: none; }
+:host([host-app="uniguru"]) .mitra-hero-badge-glow { display: none; }
+:host([host-app="uniguru"]) .mitra-hero-title { margin: 0; color: var(--mitra-teal); font: 700 1.05rem/1.45 var(--ui-font-heading, var(--mitra-font)); letter-spacing: normal; }
+:host([host-app="uniguru"]) .mitra-hero-sub { font-size: .8rem; color: var(--mitra-text-muted); }
+:host([host-app="uniguru"]) .chat-msg-row { gap: .45rem; animation: none; }
+:host([host-app="uniguru"]) .chat-avatar-thumb { box-shadow: none; border-color: var(--mitra-interactive-border); }
+:host([host-app="uniguru"]) .chat-bubble {
+  min-width: 0;
+  max-width: 100%;
+  padding: .65rem .75rem;
+  font-size: .875rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  box-shadow: none;
+}
+:host([host-app="uniguru"]) .chat-bubble.user { max-width: 88%; background: var(--mitra-user-bubble-bg, var(--mitra-teal-dark)); border-radius: .9rem .9rem .25rem .9rem; }
+:host([host-app="uniguru"]) .chat-bubble.mitra { background: var(--mitra-raised); border-color: var(--mitra-border); border-radius: .25rem .9rem .9rem .9rem; color: var(--mitra-text); }
+:host([host-app="uniguru"]) .chat-timestamp { font-size: .7rem; color: var(--mitra-text-muted); opacity: 1; }
+:host([host-app="uniguru"]) .chat-text-body { line-height: 1.65; overflow-wrap: anywhere; }
+:host([host-app="uniguru"]) .chat-text-body code { font-family: var(--ui-font-mono-mixed, monospace); }
+:host([host-app="uniguru"]) .mitra-speaker-btn { min-width: 28px; min-height: 28px; color: var(--mitra-text-muted); transform: none; }
+:host([host-app="uniguru"]) .chat-bubble.typing-bubble {
+  flex-direction: row;
+  flex-wrap: wrap;
+  background: var(--mitra-field) !important;
+  border-color: var(--mitra-interactive-border) !important;
+  box-shadow: none !important;
+}
+:host([host-app="uniguru"]) .typing-indicator-title { color: var(--mitra-teal) !important; }
+:host([host-app="uniguru"]) .typing-indicator-sub { color: var(--mitra-text-muted) !important; line-height: 1.5; }
+:host([host-app="uniguru"]) .chat-bubble.failure > :first-child { flex-wrap: wrap; gap: .4rem; }
+:host([host-app="uniguru"]) .chat-bubble.failure { box-shadow: none !important; }
+:host([host-app="uniguru"]) .mitra-footer-container { flex: 0 0 auto; background: var(--mitra-bg); }
+:host([host-app="uniguru"]) .mitra-input-area {
+  display: grid;
+  grid-template-columns: repeat(3, 44px) minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: .3rem;
+  padding: .5rem .65rem;
+  background: var(--mitra-bg);
+  backdrop-filter: none;
+}
+:host([host-app="uniguru"]) .mitra-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  min-width: 0;
+  padding: .4rem .6rem;
+  border-radius: .65rem;
+  border-color: var(--mitra-interactive-border) !important;
+  background: var(--mitra-field) !important;
+  color: var(--mitra-text) !important;
+  caret-color: var(--mitra-teal) !important;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+:host([host-app="uniguru"]) .mitra-input::placeholder { color: var(--mitra-text-muted) !important; }
+:host([host-app="uniguru"]) .mitra-input:focus { border-color: var(--mitra-teal) !important; box-shadow: none !important; }
+:host([host-app="uniguru"]) .mitra-send { background: var(--mitra-teal); color: #0c2925; box-shadow: none; transform: none; }
+:host([host-app="uniguru"]) .mitra-send:not([aria-disabled="true"]):hover { background: #c3f4e7; }
+:host([host-app="uniguru"]) .mitra-send[aria-disabled="true"] { background: var(--mitra-raised); color: var(--mitra-text-muted); cursor: default; }
+:host([host-app="uniguru"]) .mitra-legal {
+  padding: 0 .6rem .35rem;
+  font-size: .68rem;
+  line-height: 1.55;
+  border-top: 0;
+}
+:host([host-app="uniguru"]) .mitra-legal a { text-decoration: underline !important; text-underline-offset: .15em; }
+:host([host-app="uniguru"]) .mitra-activity-indicator { background: var(--mitra-field); color: var(--mitra-text-muted); backdrop-filter: none; }
+:host([host-app="uniguru"]) .mitra-launcher { max-height: 100%; box-sizing: border-box; overflow: auto; background: var(--mitra-bg); }
+:host([host-app="uniguru"]) .capability-card { color: var(--mitra-text); font: inherit; min-height: 44px; }
+
+@media (max-width: 40rem) {
+  :host([host-app="uniguru"]) {
+    --mitra-panel-bottom: max(.625rem, env(safe-area-inset-bottom, 0px), var(--mitra-chat-clearance, 0px));
+    --mitra-floating-right: max(.75rem, env(safe-area-inset-right, 0px));
+    --mitra-floating-left: max(.75rem, env(safe-area-inset-left, 0px));
+  }
+  :host([host-app="uniguru"]) .mitra-header {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(44px, 1fr));
+    gap: .15rem;
+  }
+  :host([host-app="uniguru"]) .mitra-title { grid-column: span 2; }
+  :host([host-app="uniguru"]) .mitra-controls { display: contents; }
+  :host([host-app="uniguru"]) .mitra-dock-controls { grid-column: span 3; justify-self: end; padding: 0; }
+  :host([host-app="uniguru"]) .mitra-controls > .mitra-btn { justify-self: center; }
+  :host([host-app="uniguru"]) .mitra-input-area > .mitra-btn { grid-row: 1; }
+  :host([host-app="uniguru"]) .mitra-input { grid-column: 1 / -2; grid-row: 2; }
+  :host([host-app="uniguru"]) .mitra-send { grid-column: -2 / -1; grid-row: 2; }
+}
+
+:host([host-app="uniguru"][keyboard-visible]) {
+  --mitra-panel-top: max(.5rem, env(safe-area-inset-top, 0px));
+  --mitra-panel-bottom: max(calc(var(--mitra-keyboard-inset, 0px) + .375rem), env(safe-area-inset-bottom, 0px));
+}
+:host([host-app="uniguru"][keyboard-visible]) #mitra-shell.floating:has(.mitra-window.expanded) {
+  bottom: var(--mitra-panel-bottom) !important;
+  top: auto !important;
+}
+:host([host-app="uniguru"][keyboard-visible]) .mitra-header {
+  max-height: max(44px, calc(var(--mitra-window-height-limit) - 8rem));
+  overflow-y: auto;
+}
+:host([host-app="uniguru"][keyboard-visible]) :is(.mitra-legal, .mitra-activity-indicator) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+
+@media (max-height: 30rem) {
+  :host([host-app="uniguru"]) .mitra-header { gap: .1rem; padding-block: .25rem; }
+  :host([host-app="uniguru"]) .mitra-activity-indicator { padding-block: .2rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host([host-app="uniguru"]) :is(.mitra-fab, .mitra-btn, .mitra-input, .mitra-send, .mitra-speaker-btn, .capability-card) { transition: none; }
 }

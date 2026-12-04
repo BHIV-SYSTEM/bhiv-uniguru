@@ -118,7 +118,10 @@ try {
 } catch (e) {}
 
 export class SettingsModal {
-  constructor() {
+  constructor(lifecycle, openNotifications) {
+    this.lifecycle = lifecycle;
+    this.openNotifications = openNotifications;
+    lifecycle.add(() => clearInterval(this.googlePoll));
     this.element = document.createElement('div');
     this.element.className = 'mitra-settings-modal-overlay';
     this.element.style.cssText = `
@@ -143,6 +146,7 @@ export class SettingsModal {
 
     try {
       const data = await controlPlane.getConnections();
+      if (this.lifecycle.signal.aborted) return;
       const googleConn = data.connections?.find(c => c.provider?.toLowerCase() === 'google');
       if (googleConn && (googleConn.status === 'active' || googleConn.status === 'connected')) {
         if (statusText) statusText.innerHTML = '<span style="color:#00e676; font-weight:600;">● Connected</span>';
@@ -156,7 +160,7 @@ export class SettingsModal {
         if (disconnectBtn) disconnectBtn.style.display = 'none';
       }
     } catch {
-      if (statusText) statusText.textContent = 'Status Unavailable';
+      if (!this.lifecycle.signal.aborted && statusText) statusText.textContent = 'Status Unavailable';
     }
   }
 
@@ -168,6 +172,7 @@ export class SettingsModal {
 
     try {
       const data = await controlPlane.getBusinessWhatsAppStatus();
+      if (this.lifecycle.signal.aborted) return;
       if (data && data.status === 'connected') {
         if (badge) badge.innerHTML = '<span style="color:#00e676; font-weight:600;">● Connected</span>';
         if (discBtn) discBtn.style.display = 'inline-block';
@@ -178,7 +183,7 @@ export class SettingsModal {
         if (discBtn) discBtn.style.display = 'none';
       }
     } catch {
-      if (badge) badge.textContent = 'Status Unavailable';
+      if (!this.lifecycle.signal.aborted && badge) badge.textContent = 'Status Unavailable';
     }
   }
 
@@ -613,7 +618,7 @@ export class SettingsModal {
         if (e.key === 'Escape' && this.element.style.display !== 'none') {
           this.close();
         }
-      });
+      }, { signal: this.lifecycle.signal });
     }
 
     // Connect Google button click
@@ -623,20 +628,26 @@ export class SettingsModal {
         try {
           connectGoogleBtn.textContent = 'Opening Google...';
           const res = await controlPlane.startGoogleOAuth('connect');
+          if (this.lifecycle.signal.aborted) return;
           if (res.url) {
             window.open(res.url, 'google_oauth', 'width=580,height=680,menubar=no,toolbar=no');
             // Poll for connection
+            clearInterval(this.googlePoll);
             let attempts = 0;
             const pollInterval = setInterval(async () => {
               attempts++;
               const conns = await controlPlane.getConnections();
+              if (this.lifecycle.signal.aborted || this.googlePoll !== pollInterval) return;
               if (conns.connections?.some(c => c.provider?.toLowerCase() === 'google') || attempts > 30) {
                 clearInterval(pollInterval);
+                this.googlePoll = null;
                 this.refreshGoogleStatus();
               }
             }, 3000);
+            this.googlePoll = pollInterval;
           }
         } catch (err) {
+          if (this.lifecycle.signal.aborted) return;
           alert('Could not start Google OAuth: ' + (err.message || 'Please check backend connection'));
           connectGoogleBtn.innerHTML = 'Connect Google Account';
         }
@@ -650,8 +661,10 @@ export class SettingsModal {
         if (confirm('Disconnect your linked Google Workspace account?')) {
           try {
             await controlPlane.disconnectGoogle();
+            if (this.lifecycle.signal.aborted) return;
             this.refreshGoogleStatus();
           } catch (err) {
+            if (this.lifecycle.signal.aborted) return;
             alert('Failed to disconnect: ' + err.message);
           }
         }
@@ -796,6 +809,7 @@ export class SettingsModal {
         if (file) {
           const reader = new FileReader();
           reader.onload = (loadEvt) => {
+            if (this.lifecycle.signal.aborted) return;
             customUploadedBg = loadEvt.target.result;
             if (wallThumb) {
               wallThumb.style.display = 'block';
@@ -1014,13 +1028,15 @@ export class SettingsModal {
         try {
           aiDraftBtn.textContent = '✨ Drafting...';
           const draftRes = await controlPlane.generateAIDraft(promptInstruction);
+          if (this.lifecycle.signal.aborted) return;
           if (draftRes && draftRes.draft) {
             waMsgInput.value = draftRes.draft;
           }
         } catch (e) {
+          if (this.lifecycle.signal.aborted) return;
           alert('Failed to generate draft: ' + e.message);
         } finally {
-          aiDraftBtn.textContent = '✨ AI Draft';
+          if (!this.lifecycle.signal.aborted) aiDraftBtn.textContent = '✨ AI Draft';
         }
       });
     }
@@ -1044,14 +1060,16 @@ export class SettingsModal {
         try {
           personalSendBtn.textContent = 'Preparing...';
           const prepRes = await controlPlane.preparePersonalWhatsApp(phone, msg);
+          if (this.lifecycle.signal.aborted) return;
           if (prepRes && prepRes.wa_url) {
             window.open(prepRes.wa_url, '_blank', 'noopener,noreferrer');
             alert('WhatsApp opened! Please review and click Send inside WhatsApp to dispatch.\n\nNote: As a personal account, MITRA cannot verify message delivery automatically.');
           }
         } catch (err) {
+          if (this.lifecycle.signal.aborted) return;
           alert('Validation error: ' + err.message);
         } finally {
-          personalSendBtn.innerHTML = '📲 Open &amp; Send on WhatsApp';
+          if (!this.lifecycle.signal.aborted) personalSendBtn.innerHTML = '📲 Open &amp; Send on WhatsApp';
         }
       });
     }
@@ -1075,12 +1093,14 @@ export class SettingsModal {
         try {
           saveBizBtn.textContent = 'Saving...';
           await controlPlane.connectBusinessWhatsApp(phoneId, wabaId, token);
+          if (this.lifecycle.signal.aborted) return;
           alert('Meta WhatsApp Business credentials successfully saved and encrypted!');
           this.refreshWhatsAppStatus();
         } catch (err) {
+          if (this.lifecycle.signal.aborted) return;
           alert('Failed to connect WhatsApp Business: ' + err.message);
         } finally {
-          saveBizBtn.textContent = '✓ Save Business Credentials';
+          if (!this.lifecycle.signal.aborted) saveBizBtn.textContent = '✓ Save Business Credentials';
         }
       });
     }
@@ -1092,9 +1112,11 @@ export class SettingsModal {
         if (confirm('Disconnect Meta WhatsApp Business Platform credentials?')) {
           try {
             await controlPlane.disconnectBusinessWhatsApp();
+            if (this.lifecycle.signal.aborted) return;
             alert('WhatsApp Business credentials disconnected.');
             this.refreshWhatsAppStatus();
           } catch (err) {
+            if (this.lifecycle.signal.aborted) return;
             alert('Failed to disconnect: ' + err.message);
           }
         }
@@ -1107,6 +1129,7 @@ export class SettingsModal {
       reqNotifBtn.addEventListener('click', async () => {
         if ('Notification' in window) {
           const perm = await Notification.requestPermission();
+          if (this.lifecycle.signal.aborted) return;
           this.refreshNotificationStatus();
           if (perm === 'granted') {
             new Notification('MITRA Companion', { body: 'Notifications are now enabled!' });
@@ -1119,15 +1142,7 @@ export class SettingsModal {
     if (openDrawerBtn) {
       openDrawerBtn.addEventListener('click', () => {
         this.close();
-        if (window.__mitra_notif_drawer) {
-          window.__mitra_notif_drawer.open();
-        } else {
-          import('./NotificationDrawer.js?v=v26').then(({ NotificationDrawer }) => {
-            window.__mitra_notif_drawer = new NotificationDrawer(window.__mitra_event_bus);
-            document.body.appendChild(window.__mitra_notif_drawer.element);
-            window.__mitra_notif_drawer.open();
-          });
-        }
+        this.openNotifications();
       });
     }
   }

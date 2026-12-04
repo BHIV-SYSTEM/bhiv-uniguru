@@ -12,6 +12,10 @@
  *  - Show Login/Sign Up vs. User+Logout based on session in localStorage
  */
 
+import { clearMitraToken } from '../services/mitraCredentials.js';
+import { eventBus } from '../services/eventBus.js';
+import { Lifecycle } from '../services/lifecycle.js';
+
 class MitraNavbar extends HTMLElement {
   constructor() {
     super();
@@ -19,7 +23,15 @@ class MitraNavbar extends HTMLElement {
   }
 
   connectedCallback() {
+    if (this.lifecycle) return;
+    this.lifecycle = new Lifecycle();
     this.render();
+  }
+
+  disconnectedCallback() {
+    this.lifecycle?.dispose();
+    this.lifecycle = null;
+    this.shadowRoot.replaceChildren();
   }
 
   // Determine root prefix based on URL depth
@@ -283,31 +295,41 @@ class MitraNavbar extends HTMLElement {
     const notifBtn = this.shadowRoot.getElementById('topbar-notifications');
     const badge = this.shadowRoot.getElementById('topbar-notif-badge');
 
-    if (!window.__mitra_notif_drawer) {
-      import('./NotificationDrawer.js').then(({ NotificationDrawer }) => {
-        window.__mitra_notif_drawer = new NotificationDrawer(window.__mitra_event_bus);
-        document.body.appendChild(window.__mitra_notif_drawer.element);
+    const lifecycle = this.lifecycle;
+    const scopedBus = lifecycle.bus(eventBus);
+    scopedBus.on('notifications.unread_count_updated', (data) => {
+      if (!badge) return;
+      badge.textContent = data.unreadCount > 9 ? '9+' : data.unreadCount;
+      badge.style.display = data.unreadCount > 0 ? 'inline-block' : 'none';
+    });
 
-        if (window.__mitra_event_bus) {
-          window.__mitra_event_bus.on('notifications.unread_count_updated', (data) => {
-            if (badge) {
-              if (data.unreadCount > 0) {
-                badge.textContent = data.unreadCount > 9 ? '9+' : data.unreadCount;
-                badge.style.display = 'inline-block';
-              } else {
-                badge.style.display = 'none';
-              }
-            }
+    const getDrawer = async () => {
+      if (lifecycle.signal.aborted) return null;
+      if (!window.__mitra_notif_drawer) {
+        const { NotificationDrawer } = await import('./NotificationDrawer.js');
+        if (lifecycle.signal.aborted) return null;
+        if (!window.__mitra_notif_drawer) {
+          const drawer = new NotificationDrawer(scopedBus, lifecycle);
+          lifecycle.publish('__mitra_notif_drawer', drawer);
+          lifecycle.add(() => {
+            if (drawer.isOpen) drawer.close();
+            drawer.element.remove();
           });
+          document.body.appendChild(drawer.element);
         }
-      });
-    }
+      }
+      return window.__mitra_notif_drawer;
+    };
+    const reportDrawerError = (error) => {
+      if (!lifecycle.signal.aborted) console.warn('[MITRA] Notification drawer unavailable:', error);
+    };
+    getDrawer().catch(reportDrawerError);
 
     if (notifBtn) {
       notifBtn.addEventListener('click', () => {
-        if (window.__mitra_notif_drawer) {
-          window.__mitra_notif_drawer.toggle();
-        }
+        getDrawer().then((drawer) => {
+          if (!lifecycle.signal.aborted) drawer?.toggle();
+        }).catch(reportDrawerError);
       });
     }
 
@@ -317,7 +339,7 @@ class MitraNavbar extends HTMLElement {
       logoutBtn.addEventListener('click', (e) => {
         e.preventDefault();
         localStorage.removeItem('mitra_user');
-        localStorage.removeItem('mitra_token');
+        clearMitraToken();
         window.location.href = `${root}login.html`;
       });
     }

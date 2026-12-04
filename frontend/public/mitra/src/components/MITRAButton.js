@@ -1,13 +1,17 @@
 import { NotificationBadge } from './NotificationBadge.js';
-import { eventBus } from '../services/eventBus.js';
+import { eventBus as sharedEventBus } from '../services/eventBus.js';
 import { renderAvatarElement, getActiveMitraAvatar } from '../services/avatarHelper.js';
 import { contextStore } from '../services/contextStore.js';
 
 export class MITRAButton {
-  constructor(onClickCallback) {
-    this.element = document.createElement('div');
+  constructor(onClickCallback, eventBus = sharedEventBus, signal) {
+    this.element = document.createElement('button');
+    this.element.type = 'button';
     this.element.className = 'mitra-fab';
     this.element.title = 'Open MITRA Companion (Right-click to change avatar)';
+    this.element.setAttribute('aria-label', 'Open MITRA Companion');
+    this.element.setAttribute('aria-expanded', 'false');
+    this.element.setAttribute('aria-controls', 'mitra-companion-window');
     
     // SVG icon for the button
     this.element.innerHTML = `
@@ -21,9 +25,13 @@ export class MITRAButton {
     let startY = null;
     let isPointerDown = false;
     let hasDragged = false;
+    let pointer;
+    signal?.addEventListener('abort', () => pointer?.abort(), { once: true });
 
     this.element.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      pointer?.abort();
+      pointer = new AbortController();
       startX = e.clientX;
       startY = e.clientY;
       isPointerDown = true;
@@ -38,8 +46,7 @@ export class MITRAButton {
       };
 
       const onPointerUp = (upEvt) => {
-        window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', onPointerUp);
+        pointer.abort();
         if (isPointerDown) {
           isPointerDown = false;
           if (startX !== null && startY !== null) {
@@ -51,17 +58,26 @@ export class MITRAButton {
         }
       };
 
-      window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', onPointerUp);
-    });
+      const options = { signal: pointer.signal };
+      const cancelPointer = () => {
+        pointer.abort();
+        isPointerDown = false;
+        hasDragged = true;
+      };
+      window.addEventListener('pointermove', onPointerMove, options);
+      window.addEventListener('pointerup', onPointerUp, options);
+      window.addEventListener('pointercancel', cancelPointer, options);
+      window.addEventListener('blur', cancelPointer, options);
+    }, { signal });
 
     let lastClickTime = 0;
     this.element.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      const isKeyboardClick = e.detail === 0;
       const dist = (startX !== null && startY !== null) ? Math.hypot(e.clientX - startX, e.clientY - startY) : 0;
       const now = Date.now();
-      if (!hasDragged && dist < 18 && now - lastClickTime > 200) {
+      if ((isKeyboardClick || (!hasDragged && dist < 18)) && now - lastClickTime > 200) {
         lastClickTime = now;
         eventBus.emit('chat.opened', {});
         if (onClickCallback) onClickCallback();
@@ -99,6 +115,7 @@ export class MITRAButton {
 
     const avatarEl = renderAvatarElement(avatarUrl || 'default');
     if (avatarEl) {
+      avatarEl.setAttribute('aria-hidden', 'true');
       this.element.appendChild(avatarEl);
     }
   }

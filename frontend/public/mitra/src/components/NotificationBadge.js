@@ -1,6 +1,6 @@
 export class NotificationBadge {
   constructor(eventBus) {
-    this.element = document.createElement('div');
+    this.element = document.createElement('span');
     this.element.className = 'mitra-notification-badge';
     this.element.style.display = 'none';
     this.count = 0;

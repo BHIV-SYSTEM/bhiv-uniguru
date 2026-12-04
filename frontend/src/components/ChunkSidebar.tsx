@@ -218,9 +218,10 @@
 // export default ChunkSidebar;
 
 
-import React from "react";
+import React, { useLayoutEffect, useRef } from "react";
 
 interface ChunkSidebarProps {
+  id: string;
   open: boolean;
   onClose: () => void;
   chunks: Array<{ index: number; file: string; score: number; content: string }>;
@@ -228,69 +229,98 @@ interface ChunkSidebarProps {
   setSelectedChunk: (chunk: { index: number; file: string; score: number; content: string } | null) => void;
 }
 
-const ChunkSidebar: React.FC<ChunkSidebarProps> = ({ open, onClose, chunks, selectedChunk, setSelectedChunk }) => {
-  const handleChunkClick = (chunk: { index: number; file: string; score: number; content: string }) => {
-    setSelectedChunk(chunk);
-  };
+const ChunkSidebar: React.FC<ChunkSidebarProps> = ({ id, open, onClose, chunks, selectedChunk, setSelectedChunk }) => {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const closeDetailsRef = useRef<HTMLButtonElement>(null);
+  const selectedTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (open) closeButtonRef.current?.focus();
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (open && selectedChunk) closeDetailsRef.current?.focus();
+  }, [open, selectedChunk]);
+
+  const returningToList = useRef(false);
+  useLayoutEffect(() => {
+    if (open && !selectedChunk && returningToList.current) {
+      returningToList.current = false;
+      selectedTriggerRef.current?.focus();
+    }
+  }, [open, selectedChunk]);
 
   const handleCloseDrawer = () => {
+    returningToList.current = true;
     setSelectedChunk(null);
   };
 
   return (
-    <div
-      className={`fixed top-0 right-0 h-full w-96 bg-gray-800 text-white shadow-lg z-50 transform transition-transform duration-300 ${open ? "translate-x-0" : "translate-x-full"} chunk-sidebar`}
-      style={{ boxShadow: open ? "-2px 0 16px rgba(0,0,0,0.3)" : "none" }}
+    <aside
+      id={id}
+      aria-labelledby={`${id}-title`}
+      aria-hidden={!open}
+      hidden={!open}
+      className="chunk-sidebar conversation-source-drawer"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        if (selectedChunk) handleCloseDrawer();
+        else onClose();
+      }}
     >
-      <div className="flex items-center justify-between px-4 py-3 border-b border-gray-700 bg-gray-900">
-        <h2 className="text-lg font-semibold">Searched Chunks</h2>
-        <button onClick={onClose} className="text-gray-400 hover:text-red-500 text-xl">&times;</button>
-      </div>
-      <div className="p-4 overflow-y-auto h-[calc(100%-56px)]">
+      <header className="conversation-source-header">
+        <div>
+          <h2 id={`${id}-title`}>Retrieved sources</h2>
+          <p>{chunks.length} {chunks.length === 1 ? "excerpt" : "excerpts"} from this response</p>
+        </div>
+        <button ref={closeButtonRef} type="button" aria-label="Close sources"
+          className="conversation-icon-action" onClick={onClose}>&times;</button>
+      </header>
+
+      <div className="conversation-source-scroll" hidden={Boolean(selectedChunk)}>
         {chunks.length === 0 ? (
-          <div className="text-gray-500 text-center py-4">No chunks found.</div>
+          <p className="conversation-source-empty">No source excerpts are available for this response.</p>
         ) : (
-          <ul className="space-y-2">
+          <ul className="conversation-source-list">
             {chunks.map((chunk, idx) => (
-              <li
-                key={idx}
-                onClick={() => handleChunkClick(chunk)}
-                className="cursor-pointer p-3 rounded-lg bg-gray-700 border border-gray-600 hover:bg-gray-600 transition-colors duration-200"
-              >
-                <div className="font-semibold text-blue-300 mb-1">
-                  Chunk {chunk.index} - {chunk.file || "Unknown File"}
-                </div>
-                <div className="text-gray-400 text-sm mb-1">
-                  Score: {chunk.score ? chunk.score.toFixed(4) : 'N/A'}
-                </div>
-                <div className="text-gray-300 text-sm line-clamp-3">
-                  {chunk.content}
-                </div>
+              <li key={idx}>
+                <button
+                  type="button"
+                  className="conversation-source-item"
+                  aria-label={`View chunk ${chunk.index}: ${chunk.file || "Unknown file"}`}
+                  onClick={(event) => {
+                    selectedTriggerRef.current = event.currentTarget;
+                    setSelectedChunk(chunk);
+                  }}
+                >
+                  <span className="conversation-source-metadata">
+                    <span>Chunk {chunk.index}</span>
+                    <span>Retrieval score {chunk.score ? chunk.score.toFixed(4) : "N/A"}</span>
+                  </span>
+                  <strong>{chunk.file || "Unknown file"}</strong>
+                  <span className="conversation-source-preview">{chunk.content}</span>
+                </button>
               </li>
             ))}
           </ul>
         )}
-        {selectedChunk && (
-          <div className="fixed top-0 right-0 w-96 h-full bg-gray-900 text-white shadow-lg z-60 transform transition-transform duration-300 translate-x-0 p-4 overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-gray-700 pb-2 mb-4">
-              <h3 className="text-lg font-semibold">Chunk Details</h3>
-              <button onClick={handleCloseDrawer} className="text-gray-400 hover:text-red-500 text-xl">&times;</button>
-            </div>
-            <div>
-              <div className="font-semibold text-blue-300 mb-1">
-                Chunk {selectedChunk.index} - {selectedChunk.file || "Unknown File"}
-              </div>
-              <div className="text-gray-400 text-sm mb-1">
-                Score: {selectedChunk.score ? selectedChunk.score.toFixed(4) : 'N/A'}
-              </div>
-              <div className="text-gray-300 whitespace-pre-wrap">
-                {selectedChunk.content}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
-    </div>
+
+      {selectedChunk && (
+        <section className="conversation-source-scroll conversation-source-detail" aria-label="Source excerpt">
+          <button ref={closeDetailsRef} type="button" className="ui-button ui-button--outline" onClick={handleCloseDrawer}>
+            Back to sources
+          </button>
+          <h3>{selectedChunk.file || "Unknown file"}</h3>
+          <p className="conversation-source-metadata">
+            <span>Chunk {selectedChunk.index}</span>
+            <span>Retrieval score {selectedChunk.score ? selectedChunk.score.toFixed(4) : "N/A"}</span>
+          </p>
+          <p className="conversation-source-content">{selectedChunk.content}</p>
+        </section>
+      )}
+    </aside>
   );
 };
 

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowRight, faArrowLeft, faCheck, faUser, faGraduationCap, faFileText } from "@fortawesome/free-solid-svg-icons";
 import toast from "react-hot-toast";
@@ -6,6 +6,8 @@ import { useAuth } from "../context/AuthContext";
 import { useGuru } from "../context/GuruContext";
 import { createCustomGuru } from "../helpers/api-communicator";
 import BubblyButton from "./BubblyButton";
+
+const navigationFocus = "focus-visible:!outline focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-purple-300";
 
 interface GuruOnboardingProps {
   onComplete: () => void;
@@ -27,6 +29,9 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
     description: ""
   });
   const [isCreating, setIsCreating] = useState(false);
+  const [creationError, setCreationError] = useState("");
+  const fieldId = useId();
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
 
   // Reset onboarding state when component mounts or restarts
   React.useEffect(() => {
@@ -75,16 +80,20 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
   const handlePrevious = () => {
     if (currentStep > 0) {
       setCurrentStep(currentStep - 1);
+      if (currentStep === 1) stepHeadingRef.current?.focus();
     }
   };
 
   const handleCreateGuru = async () => {
     if (!formData.name.trim() || !formData.subject.trim() || !formData.description.trim()) {
-      toast.error("Please fill in all fields");
+      const message = "Please fill in all fields";
+      setCreationError(message);
+      toast.error(message, { ariaProps: { role: "status", "aria-live": "off" } });
       return;
     }
 
     setIsCreating(true);
+    setCreationError("");
     toast.loading("Creating your first guru...", { id: "create-guru-onboarding" });
 
     try {
@@ -127,7 +136,9 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
       onComplete();
     } catch (error) {
       console.error("Error creating guru:", error);
-      toast.error("Failed to create guru. Please try again.", { id: "create-guru-onboarding" });
+      const message = "Failed to create guru. Please try again.";
+      setCreationError(message);
+      toast.error(message, { id: "create-guru-onboarding", ariaProps: { role: "status", "aria-live": "off" } });
     } finally {
       setIsCreating(false);
     }
@@ -177,10 +188,12 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
             </div>
             <div className="space-y-3 sm:space-y-4">
               <div>
-                <label className="block text-xs sm:text-sm font-medium text-gray-300 mb-2">
+                <label htmlFor={`${fieldId}-name`} className="block text-xs sm:text-sm font-medium text-gray-300 mb-2">
                   Guru Name
                 </label>
                 <input
+                  id={`${fieldId}-name`}
+                  aria-required="true"
                   type="text"
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
@@ -206,10 +219,12 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
             </div>
             <div className="space-y-3 sm:space-y-4">
               <div>
-                <label className="block text-xs sm:text-sm font-medium text-gray-300 mb-2">
+                <label htmlFor={`${fieldId}-subject`} className="block text-xs sm:text-sm font-medium text-gray-300 mb-2">
                   Subject/Expertise
                 </label>
                 <input
+                  id={`${fieldId}-subject`}
+                  aria-required="true"
                   type="text"
                   value={formData.subject}
                   onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
@@ -235,10 +250,12 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
             </div>
             <div className="space-y-3 sm:space-y-4">
               <div>
-                <label className="block text-xs sm:text-sm font-medium text-gray-300 mb-2">
+                <label htmlFor={`${fieldId}-description`} className="block text-xs sm:text-sm font-medium text-gray-300 mb-2">
                   Teaching Style & Description
                 </label>
                 <textarea
+                  id={`${fieldId}-description`}
+                  aria-required="true"
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   placeholder="e.g., Patient tutor who explains step-by-step with examples and checks understanding. Uses analogies and visual explanations..."
@@ -269,30 +286,29 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
         {/* Progress Bar */}
         <div className="mb-6 sm:mb-8">
           <div className="flex items-center justify-between mb-3 sm:mb-4">
-            <div className="text-xs sm:text-sm text-gray-400">Step {currentStep + 1} of {steps.length}</div>
+            <div role="status" className="text-xs sm:text-sm text-gray-400">
+              Step {currentStep + 1} of {steps.length}
+              <span className="sr-only">: {currentStepData.title}</span>
+            </div>
             <div className="text-xs sm:text-sm text-gray-400">{Math.round(((currentStep + 1) / steps.length) * 100)}% Complete</div>
           </div>
           <div className="w-full bg-gray-700/50 rounded-full h-2">
             <div 
-              className="bg-gradient-to-r from-purple-500 to-blue-500 h-2 rounded-full transition-all duration-500 ease-out"
+              className="h-2 rounded-full bg-[var(--ui-primary)] motion-safe:transition-[width] motion-safe:duration-200"
               style={{ width: `${((currentStep + 1) / steps.length) * 100}%` }}
             />
           </div>
         </div>
 
         {/* Main Card */}
-        <div className="bg-gradient-to-br from-gray-900/80 to-gray-800/60 backdrop-blur-xl rounded-xl sm:rounded-2xl border border-white/10 shadow-2xl overflow-hidden">
+        <div className="ui-card workspace-onboarding-card">
           {/* Header */}
           <div className="relative p-4 sm:p-6 lg:p-8 pb-4 sm:pb-6">
-            <div className="absolute inset-0 bg-gradient-to-r opacity-10" style={{
-              background: `linear-gradient(135deg, ${currentStepData.color.split(' ')[1]} 0%, ${currentStepData.color.split(' ')[3]} 100%)`
-            }} />
-            
             <div className="relative z-10 text-center">
-              <div className={`w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16 mx-auto mb-3 sm:mb-4 bg-gradient-to-r ${currentStepData.color} rounded-full flex items-center justify-center shadow-lg`}>
+              <div className="workspace-icon workspace-icon--large mx-auto">
                 <FontAwesomeIcon icon={currentStepData.icon} className="text-white text-lg sm:text-xl" />
               </div>
-              <h2 className="text-xl sm:text-2xl font-bold text-white mb-2">
+              <h2 ref={stepHeadingRef} tabIndex={-1} className="ui-title mb-2">
                 {currentStepData.title}
               </h2>
               <p className="text-gray-300 text-sm sm:text-base">
@@ -303,22 +319,27 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
 
           {/* Content */}
           <div className="px-4 sm:px-6 lg:px-8 pb-4 sm:pb-6 lg:pb-8">
-            {renderStepContent()}
+            <div key={currentStepData.id}>{renderStepContent()}</div>
+            <div role="alert">
+              {creationError && <p className="mt-3 text-sm text-red-300">{creationError}</p>}
+            </div>
           </div>
 
           {/* Navigation */}
-          <div className="bg-black/20 px-4 sm:px-6 lg:px-8 py-4 sm:py-6 border-t border-white/10">
+          <div className="bg-[var(--ui-field)] px-4 sm:px-6 lg:px-8 py-4 border-t border-[var(--ui-border)]">
             <div className="flex items-center justify-between">
               <button
+                type="button"
+                aria-label="Previous step"
                 onClick={handlePrevious}
                 disabled={currentStep === 0}
-                className="flex items-center gap-1 sm:gap-2 px-2 sm:px-4 py-2 text-gray-400 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200 text-sm sm:text-base"
+                className={`flex min-h-11 min-w-11 items-center justify-center gap-1 sm:gap-2 px-2 sm:px-4 py-2 text-gray-400 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200 text-sm sm:text-base ${navigationFocus}`}
               >
                 <FontAwesomeIcon icon={faArrowLeft} className="text-xs sm:text-sm" />
                 <span className="hidden sm:inline">Previous</span>
               </button>
 
-              <div className="flex items-center gap-1 sm:gap-2">
+              <div aria-hidden="true" className="flex items-center gap-1 sm:gap-2">
                 {steps.map((_, index) => (
                   <div
                     key={index}
@@ -333,20 +354,22 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
 
               {currentStep < steps.length - 1 ? (
                 <BubblyButton
+                  aria-label="Next step"
                   onClick={handleNext}
                   disabled={currentStep > 0 && !isStepValid(currentStep)}
                   variant="primary"
-                  className="flex items-center gap-1 sm:gap-2 px-3 sm:px-6 py-2 font-medium disabled:opacity-50 disabled:cursor-not-allowed text-sm sm:text-base"
+                  className={`flex min-w-11 items-center justify-center gap-1 sm:gap-2 px-3 sm:px-6 py-2 font-medium disabled:opacity-50 disabled:cursor-not-allowed text-sm sm:text-base ${navigationFocus}`}
                 >
                   <span className="hidden sm:inline">Next</span>
                   <FontAwesomeIcon icon={faArrowRight} className="text-xs sm:text-sm" />
                 </BubblyButton>
               ) : (
                 <BubblyButton
+                  aria-label={isCreating ? "Creating Guru" : "Create Guru"}
                   onClick={handleCreateGuru}
                   disabled={!isStepValid(currentStep) || isCreating}
                   variant="primary"
-                  className="flex items-center gap-1 sm:gap-2 px-3 sm:px-6 py-2 font-medium disabled:opacity-50 disabled:cursor-not-allowed text-sm sm:text-base"
+                  className={`flex min-w-11 items-center justify-center gap-1 sm:gap-2 px-3 sm:px-6 py-2 font-medium disabled:opacity-50 disabled:cursor-not-allowed text-sm sm:text-base ${navigationFocus}`}
                 >
                   {isCreating ? (
                     <>
@@ -376,7 +399,7 @@ const GuruOnboarding: React.FC<GuruOnboardingProps> = ({ onComplete }) => {
               }
               onComplete();
             }}
-            className="text-xs sm:text-sm text-gray-400 hover:text-gray-300 underline transition-colors duration-200"
+            className={`text-xs sm:text-sm text-gray-400 hover:text-gray-300 underline transition-colors duration-200 ${navigationFocus}`}
           >
             Skip onboarding (use sidebar instead)
           </button>

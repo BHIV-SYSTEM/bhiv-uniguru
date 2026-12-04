@@ -1,6 +1,9 @@
-import React, { useState, useCallback, useRef, useEffect } from "react";
+import React, { useState, useCallback, useRef, useEffect, useId } from "react";
+import { Link } from "react-router-dom";
+import "./LearningTools.css";
 
 import {
+  ArrowLeft,
 
   Search,
 
@@ -59,6 +62,15 @@ import type {
 } from "../types/sanskrit";
 
 import SanskritDecoderGraph from "./SanskritDecoderGraph";
+
+const RESULT_TABS = [
+  { id: "pipeline", label: "Pipeline", icon: GitBranch },
+  { id: "layers", label: "Knowledge Layers", icon: Layers },
+  { id: "graph", label: "Knowledge Graph", icon: Network },
+  { id: "provenance", label: "Provenance", icon: Shield },
+] as const;
+
+type ResultTab = (typeof RESULT_TABS)[number]["id"];
 
 
 
@@ -192,7 +204,7 @@ const EvidenceBadge: React.FC<{ status: string }> = ({ status }) => {
 
     EVIDENCE_BACKED:                  { label: "Evidence Backed",   className: "bg-emerald-900/50 text-emerald-300 border-emerald-700/60" },
 
-    NO_RETRIEVED_EVIDENCE:            { label: "No Evidence",       className: "bg-gray-800/50 text-gray-400 border-gray-700/40" },
+    NO_RETRIEVED_EVIDENCE:            { label: "No Retrieved Evidence",       className: "bg-gray-800/50 text-gray-400 border-gray-700/40" },
 
     NOT_ASSERTED:                     { label: "Not Asserted",      className: "bg-gray-800/30 text-gray-500 border-gray-800/40" },
 
@@ -227,7 +239,7 @@ const LayerRow: React.FC<{ layerKey: string; layer: KnowledgeLayer }> = ({ layer
   if (layer.status === "NOT_ASSERTED" || layer.status === "NO_RETRIEVED_EVIDENCE") {
     return (
       <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-gray-900/20 border border-gray-800/30">
-        <span className="text-gray-600 text-xs capitalize">{layerKey.replace(/_/g, " ")}</span>
+        <span className="decoder-muted text-xs capitalize">{layerKey.replace(/_/g, " ")}</span>
         <EvidenceBadge status={layer.status} />
       </div>
     );
@@ -237,7 +249,8 @@ const LayerRow: React.FC<{ layerKey: string; layer: KnowledgeLayer }> = ({ layer
     <div className="rounded-lg border border-gray-700/40 overflow-hidden">
       <button
         onClick={() => setOpen((p) => !p)}
-        className="w-full flex items-center justify-between px-3 py-2.5 bg-gray-900/40 hover:bg-gray-800/60 transition-colors"
+        aria-expanded={open}
+        className="flex min-h-11 w-full flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-purple-300 bg-gray-900/40 hover:bg-gray-800/60 transition-colors"
         id={`layer-${layerKey}`}
       >
         <div className="flex items-center gap-2">
@@ -277,7 +290,7 @@ const LayerRow: React.FC<{ layerKey: string; layer: KnowledgeLayer }> = ({ layer
 
                   <span>{s.sutra_text}</span>{" "}
 
-                  {s.gloss && <span className="text-gray-500">— {s.gloss}</span>}
+                  {s.gloss && <span className="decoder-muted">— {s.gloss}</span>}
 
                 </div>
 
@@ -375,9 +388,9 @@ const LayerRow: React.FC<{ layerKey: string; layer: KnowledgeLayer }> = ({ layer
 
           {firstClaim?.provenance?.[0] && (
 
-            <div className="mt-2 flex items-start gap-1.5 text-[10px] text-gray-500">
+            <div className="mt-2 flex items-start gap-1.5 text-[10px] decoder-muted">
 
-              <Shield size={10} className="mt-0.5 flex-shrink-0 text-gray-600" />
+              <Shield size={10} className="mt-0.5 flex-shrink-0 decoder-muted" />
 
               <span className="font-mono break-all">
 
@@ -415,7 +428,32 @@ const SanskritDecoder: React.FC = () => {
 
   const [error, setError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<"pipeline" | "layers" | "graph" | "provenance">("pipeline");
+  const [activeTab, setActiveTab] = useState<ResultTab>("pipeline");
+  const tabsId = useId();
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = RESULT_TABS.length - 1;
+    let next: number;
+    switch (event.key) {
+      case "ArrowLeft": next = index === 0 ? last : index - 1; break;
+      case "ArrowRight": next = index === last ? 0 : index + 1; break;
+      case "Home": next = 0; break;
+      case "End": next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    setActiveTab(RESULT_TABS[next].id);
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  };
+
+  const panelProps = (tab: ResultTab) => ({
+    role: "tabpanel",
+    id: `${tabsId}-panel-${tab}`,
+    "aria-labelledby": `${tabsId}-tab-${tab}`,
+    hidden: activeTab !== tab,
+    tabIndex: 0,
+    className: "decoder-panel",
+  });
 
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set(["Core Linguistic"]));
 
@@ -525,213 +563,110 @@ const SanskritDecoder: React.FC = () => {
 
   return (
 
-    <div className="min-h-screen bg-black text-white font-sans">
-
-      {/* Header */}
-
-      <div className="relative overflow-hidden">
-
-        <div className="absolute inset-0 bg-gradient-to-b from-purple-950/30 via-black to-black pointer-events-none" />
-
-        <div className="relative max-w-5xl mx-auto px-4 pt-10 pb-6">
-
-          <div className="flex items-center justify-between mb-2">
-
-            <div className="flex items-center gap-3">
-
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-purple-600 to-violet-800 flex items-center justify-center text-lg font-bold shadow-lg shadow-purple-900/50">
-
-                ॐ
-
-              </div>
-
-              <div>
-
-                <h1 className="text-2xl font-bold bg-gradient-to-r from-purple-300 via-violet-200 to-white bg-clip-text text-transparent">
-
-                  Sanskrit Knowledge Decoder
-
-                </h1>
-
-                <p className="text-gray-500 text-xs mt-0.5">
-
-                  UniGuru Native Civilizational Intelligence Engine · Isha Singh · Sprint 2026
-
-                </p>
-
-              </div>
-
-            </div>
-
-            {/* Health badge */}
-
-            <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs ${
-
-              healthStatus === "online"
-
-                ? "bg-emerald-950/50 border-emerald-700/50 text-emerald-400"
-
-                : healthStatus === "offline"
-
-                ? "bg-red-950/50 border-red-800/50 text-red-400"
-
-                : "bg-gray-900/50 border-gray-700/50 text-gray-500"
-
-            }`}>
-
-              <div className={`w-1.5 h-1.5 rounded-full ${
-
-                healthStatus === "online" ? "bg-emerald-400 animate-pulse" :
-
-                healthStatus === "offline" ? "bg-red-400" : "bg-gray-500"
-
-              }`} />
-
-              {healthStatus === "online" ? "Runtime Online" : healthStatus === "offline" ? "Runtime Offline" : "Checking…"}
-
-            </div>
-
-          </div>
-
-
-
-          {/* Description */}
-
-          <p className="text-gray-400 text-sm max-w-2xl mt-4 leading-relaxed">
-
-            Decodes Sanskrit concepts through their own epistemology — Śabda → Dhātu → Vyākaraṇa →
-
-            Nirukta → Bīja → Tattva → Śakti → Functional Meaning. Every claim is source-scoped,
-
-            every statement is evidence-classified, every execution is replay-safe.
-
-          </p>
-
-        </div>
-
-      </div>
-
-
-
-      <div className="max-w-5xl mx-auto px-4 pb-16 space-y-6">
-
-        {/* Search box */}
-
-        <div className="relative">
-
-          <div className="flex gap-2">
-
-            <div className="relative flex-1">
-
-              <Search
-
-                size={16}
-
-                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500"
-
-              />
-
-              <input
-
-                ref={inputRef}
-
-                id="sanskrit-decoder-query"
-
-                type="text"
-
-                value={query}
-
-                onChange={(e) => setQuery(e.target.value)}
-
-                onKeyDown={handleKeyDown}
-
-                placeholder="Enter a Sanskrit concept — dharma, karma, prana, ॐ, धर्म …"
-
-                className="w-full pl-10 pr-4 py-3.5 rounded-xl bg-gray-900 border border-gray-700 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-purple-600/60 focus:border-purple-600 transition-all text-sm"
-
-                autoComplete="off"
-
-                spellCheck={false}
-
-              />
-
-            </div>
-
-            <button
-
-              id="sanskrit-decode-btn"
-
-              onClick={() => handleDecode()}
-
-              disabled={loading || !query.trim()}
-
-              className="px-6 py-3.5 rounded-xl bg-gradient-to-r from-purple-700 to-violet-700 hover:from-purple-600 hover:to-violet-600 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm transition-all flex items-center gap-2 shadow-lg shadow-purple-900/30"
-
-            >
-
-              {loading ? (
-
-                <RefreshCw size={15} className="animate-spin" />
-
-              ) : (
-
-                <Layers size={15} />
-
-              )}
-
-              {loading ? "Decoding…" : "Decode"}
-
-            </button>
-
-          </div>
-
-
-
-          {/* Suggestions */}
-
-          <div className="flex flex-wrap gap-2 mt-3">
-
-            {SUGGESTED_CONCEPTS.map((c) => (
-
-              <button
-
-                key={c}
-
-                id={`suggest-${c}`}
-
-                onClick={() => handleDecode(c)}
-
-                className="px-2.5 py-1 rounded-lg bg-gray-900/60 border border-gray-800 text-gray-400 text-xs hover:border-purple-700/60 hover:text-purple-300 hover:bg-purple-950/30 transition-all"
-
-              >
-
-                {c}
-
-              </button>
-
-            ))}
-
-          </div>
-
-        </div>
-
-
-
-        {/* Error */}
+    <main className="learning-tools decoder-workspace" lang="en">
+      <div className="learning-tools__frame">
+        <Link to="/tools" className="ui-button ui-button--ghost learning-tools__back">
+          <ArrowLeft size={17} aria-hidden="true" /> Back to Tools
+        </Link>
+        <header className="decoder-heading">
+          <div>
+            <h1>Sanskrit Knowledge Decoder</h1>
+            <p>Trace a Sanskrit concept from Śabda and Dhātu through Vyākaraṇa, Nirukta,
+              Bīja, Tattva, and Śakti to functional meaning.</p>
+            <p className="decoder-heading__credit">
+              UniGuru Native Civilizational Intelligence Engine · Isha Singh · Sprint 2026
+            </p>
+          </div>
+          <div className="decoder-runtime" data-status={healthStatus}>
+            <span>Decoder runtime</span>
+            <p role="status">
+              <span className="decoder-runtime__dot" aria-hidden="true" />
+              {healthStatus === "online" ? "Runtime health check passed" :
+                healthStatus === "offline" ? "Runtime unreachable" : "Checking runtime…"}
+            </p>
+          </div>
+        </header>
+      </div>
+      <div className="learning-tools__frame decoder-workspace__body">
+        <section className="ui-card decoder-query" aria-labelledby="decoder-query-title">
+          <h2 id="decoder-query-title">Decode a concept</h2>
+          <label htmlFor="sanskrit-decoder-query">Sanskrit concept</label>
+          <p id="sanskrit-decoder-help" className="decoder-query__hint">
+            Enter Devanagari or a transliteration, or choose an example to decode it.
+          </p>
+          <div className="decoder-query__controls">
+            <div className="relative min-w-0 flex-1">
+              <Search
+                size={16}
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 decoder-muted"
+              />
+              <input
+                ref={inputRef}
+                id="sanskrit-decoder-query"
+                aria-label="Sanskrit concept"
+                aria-describedby="sanskrit-decoder-help"
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="e.g. dharma or धर्म"
+                className="ui-input decoder-query__input"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </div>
+            <button
+              id="sanskrit-decode-btn"
+              onClick={() => handleDecode()}
+              disabled={loading || !query.trim()}
+              className="ui-button ui-button--primary decoder-query__submit"
+            >
+              {loading ? (
+                <RefreshCw size={15} className="animate-spin" />
+              ) : (
+                <Layers size={15} />
+              )}
+              {loading ? "Decoding…" : "Decode"}
+            </button>
+          </div>
+          {/* Suggestions */}
+          <div className="decoder-query__options">
+            {SUGGESTED_CONCEPTS.map((c) => (
+              <button
+                key={c}
+                id={`suggest-${c}`}
+                onClick={() => handleDecode(c)}
+                className="decoder-chip"
+                lang="sa-Latn"
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        </section>
+        <div role="status" className="sr-only">{loading ? "Decoding Sanskrit concept…" : ""}</div>
+        {loading && (
+          <p className="decoder-state decoder-state--pending" aria-hidden="true">
+            <RefreshCw size={17} className="animate-spin" />
+            Decoding Sanskrit concept…
+          </p>
+        )}
+
+        {/* Error */}
 
         {error && (
 
-          <div className="flex items-start gap-3 p-4 rounded-xl bg-red-950/30 border border-red-800/50">
+          <div role="alert" className="decoder-state decoder-state--error">
 
             <AlertCircle size={16} className="text-red-400 flex-shrink-0 mt-0.5" />
 
-            <div className="text-sm text-red-300">
+            <div className="min-w-0 text-sm text-red-300">
 
               <div className="font-semibold mb-0.5">Decoder Error</div>
 
-              <div className="text-red-400 text-xs">{error}</div>
+              <div className="text-red-200 text-sm">{error}</div>
 
-              <div className="text-gray-500 text-xs mt-1">Runtime URL: {RUNTIME_API_BASE}</div>
+              <div className="text-gray-300 text-xs mt-1">Runtime URL: {RUNTIME_API_BASE}</div>
 
             </div>
 
@@ -745,7 +680,7 @@ const SanskritDecoder: React.FC = () => {
 
         {isNotFound && (
 
-          <div className="flex items-start gap-3 p-4 rounded-xl bg-gray-900/50 border border-gray-700">
+          <div role="status" className="decoder-state">
 
             <Info size={16} className="text-gray-400 flex-shrink-0 mt-0.5" />
 
@@ -753,13 +688,13 @@ const SanskritDecoder: React.FC = () => {
 
               <div className="text-gray-300 font-semibold text-sm mb-0.5">No Canonical Record Found</div>
 
-              <div className="text-gray-500 text-xs">
+              <div className="text-gray-300 text-sm">
 
                 "{query}" did not match any canonical Sanskrit lexical record in the
 
                 UniGuru registry. Try the Devanagari script form or a transliteration
 
-                variant. Evidence classification: UNVERIFIED.
+                variant.
 
               </div>
 
@@ -775,17 +710,14 @@ const SanskritDecoder: React.FC = () => {
 
         {concept && (
 
-          <>
 
-            {/* Concept header card */}
-
-            <div className="rounded-2xl bg-gradient-to-br from-gray-900 via-purple-950/20 to-gray-900 border border-purple-800/40 p-5 shadow-xl">
+            <div className="ui-card decoder-summary">
 
               <div className="flex items-start justify-between gap-4 flex-wrap">
 
                 <div>
 
-                  <div className="text-4xl font-bold text-purple-200 mb-1">
+                  <div className="decoder-summary__concept" lang="sa">
 
                     {concept.sanskrit}
 
@@ -797,7 +729,7 @@ const SanskritDecoder: React.FC = () => {
 
                   </div>
 
-                  <div className="text-gray-500 text-sm mt-0.5 font-mono">
+                  <div className="decoder-muted text-sm mt-0.5 font-mono">
 
                     {concept.concept_id}
 
@@ -805,13 +737,13 @@ const SanskritDecoder: React.FC = () => {
 
                 </div>
 
-                <div className="flex flex-col gap-2 items-end">
+                <div className="flex min-w-0 flex-col items-start gap-2">
 
-                  <EvidenceBadge
-
-                    status={govResponse?.evidence_classification?.classification ?? "SOURCE_SCOPED"}
-
-                  />
+                  {govResponse?.evidence_classification?.classification ? (
+                    <EvidenceBadge status={govResponse.evidence_classification.classification} />
+                  ) : (
+                    <span className="text-xs text-gray-300">Evidence classification not supplied</span>
+                  )}
 
                   {result?.replay?.replay_safe && (
 
@@ -827,7 +759,7 @@ const SanskritDecoder: React.FC = () => {
 
                   {civilizational?.coverage && (
 
-                    <div className="text-xs text-gray-500">
+                    <div className="text-xs decoder-muted">
 
                       Coverage:{" "}
 
@@ -857,7 +789,7 @@ const SanskritDecoder: React.FC = () => {
 
                 <div className="mt-4 p-3 rounded-xl bg-black/40 border border-gray-800/60">
 
-                  <div className="text-gray-500 text-xs mb-1 uppercase tracking-wider">
+                  <div className="decoder-muted text-xs mb-1 uppercase tracking-wider">
 
                     Functional Meaning
 
@@ -889,7 +821,7 @@ const SanskritDecoder: React.FC = () => {
 
                       onClick={() => handleDecode(rc)}
 
-                      className="px-2.5 py-0.5 rounded-full bg-purple-950/40 border border-purple-800/40 text-purple-300 text-xs hover:bg-purple-900/50 transition-all"
+                      className="decoder-chip"
 
                     >
 
@@ -904,66 +836,41 @@ const SanskritDecoder: React.FC = () => {
               )}
 
             </div>
+        )}
 
+        {result && (
+          <>
+            <div
+              role="tablist"
+              aria-label="Decoder results"
+              className="decoder-tabs"
+            >
+              {RESULT_TABS.map(({ id, label, icon: Icon }, index) => (
+                <button
+                  key={id}
+                  id={`${tabsId}-tab-${id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === id}
+                  aria-controls={`${tabsId}-panel-${id}`}
+                  tabIndex={activeTab === id ? 0 : -1}
+                  onClick={() => setActiveTab(id)}
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  className="decoder-tabs__tab"
+                >
+                  <Icon size={14} aria-hidden="true" className="shrink-0" />
+                  {label}
+                </button>
+              ))}
+            </div>
 
-
-            {/* Tab navigation */}
-
-            <div className="flex gap-1 bg-gray-900/60 rounded-xl p-1 border border-gray-800/60">
-
-              {[
-
-                { id: "pipeline", label: "Pipeline", icon: GitBranch },
-
-                { id: "layers",   label: "Knowledge Layers", icon: Layers },
-
-                { id: "graph",    label: "Knowledge Graph", icon: Network },
-
-                { id: "provenance", label: "Provenance", icon: Shield },
-
-              ].map(({ id, label, icon: Icon }) => (
-
-                <button
-
-                  key={id}
-
-                  id={`tab-${id}`}
-
-                  onClick={() => setActiveTab(id as typeof activeTab)}
-
-                  className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-medium transition-all ${
-
-                    activeTab === id
-
-                      ? "bg-purple-700 text-white shadow-md"
-
-                      : "text-gray-400 hover:text-gray-200 hover:bg-gray-800/50"
-
-                  }`}
-
-                >
-
-                  <Icon size={13} />
-
-                  <span className="hidden sm:inline">{label}</span>
-
-                </button>
-
-              ))}
-
-            </div>
-
-
-
-            {/* ── Pipeline Tab ─────────────────────────────────────────── */}
-
-            {activeTab === "pipeline" && (
-
+            <div {...panelProps("pipeline")}>
+              {activeTab === "pipeline" && (pipeline.length > 0 || concept ? (
               <div className="space-y-2">
 
-                <div className="text-gray-500 text-xs mb-3">
+                <div className="decoder-muted text-xs mb-3">
 
-                  Canonical decoder pipeline — every stage traceable to source
+                  Canonical decoder pipeline
 
                 </div>
 
@@ -971,11 +878,11 @@ const SanskritDecoder: React.FC = () => {
 
                   const stage = pipeline.find((p: PipelineStage) => p.stage === def.key);
 
-                  const value = stage?.value ?? concept[def.key.replace(/[āīū]/g, (c) =>
+                  const value = stage?.value ?? concept?.[def.key.replace(/[āīū]/g, (c) =>
 
                     c === "ā" ? "a" : c === "ī" ? "i" : "u"
 
-                  ) as keyof typeof concept] as string | null;
+                  ) as keyof NonNullable<typeof concept>] as string | null;
 
                   return (
 
@@ -1025,13 +932,13 @@ const SanskritDecoder: React.FC = () => {
 
                           ) : (
 
-                            <Circle size={11} className="text-gray-600" />
+                            <Circle size={11} className="decoder-muted" />
 
                           )}
 
                         </div>
 
-                        <div className="text-gray-600 text-xs mb-1.5">{def.desc}</div>
+                        <div className="decoder-muted text-xs mb-1.5">{def.desc}</div>
 
                         {value ? (
 
@@ -1039,13 +946,13 @@ const SanskritDecoder: React.FC = () => {
 
                         ) : (
 
-                          <div className="text-gray-600 text-xs italic">Not asserted in source record</div>
+                          <div className="decoder-muted text-xs italic">Not asserted in source record</div>
 
                         )}
 
                         {stage?.lineage && (
 
-                          <div className="mt-1.5 text-[10px] text-gray-600 font-mono">
+                          <div className="mt-1.5 text-[10px] decoder-muted font-mono">
 
                             ↳ {stage.lineage.source_path}
 
@@ -1062,18 +969,19 @@ const SanskritDecoder: React.FC = () => {
                 })}
 
               </div>
+              ) : (
+                <p className="text-sm text-gray-300">This response did not include pipeline stages.</p>
+              ))}
+            </div>
 
-            )}
-
-
-
-            {/* ── Knowledge Layers Tab ─────────────────────────────────── */}
-
-            {activeTab === "layers" && civilizational && (
-
+            <div {...panelProps("layers")}>
+              {activeTab === "layers" && (civilizational ? (
               <div className="space-y-3">
 
-                {KNOWLEDGE_LAYER_GROUPS.map(({ group, icon: Icon, layers }) => {
+                {civilizational.coverage?.evidence_backed_layers === 0 && (
+                    <p className="text-sm text-gray-300">The runtime reported zero evidence-backed layers.</p>
+                  )}
+                  {KNOWLEDGE_LAYER_GROUPS.map(({ group, icon: Icon, layers }) => {
 
                   const hasEvidence = layers.some(
 
@@ -1090,8 +998,9 @@ const SanskritDecoder: React.FC = () => {
                         id={`group-${group.toLowerCase().replace(/\s+/g, "-")}`}
 
                         onClick={() => toggleGroup(group)}
+                        aria-expanded={expandedGroups.has(group)}
 
-                        className="w-full flex items-center justify-between px-4 py-3 bg-gray-900/60 hover:bg-gray-800/60 transition-colors"
+                        className="flex min-h-11 w-full items-center justify-between gap-2 px-4 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-purple-300 bg-gray-900/60 hover:bg-gray-800/60 transition-colors"
 
                       >
 
@@ -1115,11 +1024,11 @@ const SanskritDecoder: React.FC = () => {
 
                         {expandedGroups.has(group) ? (
 
-                          <ChevronDown size={14} className="text-gray-500" />
+                          <ChevronDown size={14} className="decoder-muted" />
 
                         ) : (
 
-                          <ChevronRight size={14} className="text-gray-500" />
+                          <ChevronRight size={14} className="decoder-muted" />
 
                         )}
 
@@ -1137,9 +1046,9 @@ const SanskritDecoder: React.FC = () => {
 
                               <div key={layerKey} className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-gray-900/20 border border-gray-800/20">
 
-                                <span className="text-gray-700 text-xs capitalize">{layerKey.replace(/_/g, " ")}</span>
+                                <span className="decoder-muted text-xs capitalize">{layerKey.replace(/_/g, " ")}</span>
 
-                                <span className="text-gray-700 text-[10px]">—</span>
+                                <span className="decoder-muted text-[10px]">—</span>
 
                               </div>
 
@@ -1201,7 +1110,7 @@ const SanskritDecoder: React.FC = () => {
 
                             </button>
 
-                            <div className="text-gray-500 text-xs mt-0.5">{xr.claim}</div>
+                            <div className="decoder-muted text-xs mt-0.5">{xr.claim}</div>
 
                           </div>
 
@@ -1218,20 +1127,17 @@ const SanskritDecoder: React.FC = () => {
                 )}
 
               </div>
+              ) : (
+                <p className="text-sm text-gray-300">This response did not include knowledge layers.</p>
+              ))}
+            </div>
 
-            )}
-
-
-
-            {/* ── Graph Tab ────────────────────────────────────────────── */}
-
-            {activeTab === "graph" && graph && (
-
+            <div {...panelProps("graph")}>
+              {activeTab === "graph" && (graph ? (
               <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
 
-                <div className="flex items-center justify-between">
-
-                  <div className="text-gray-500 text-xs">
+                  <div className="decoder-muted text-xs">
 
                     {graph.metadata.node_count} nodes · {graph.metadata.edge_count} edges ·{" "}
 
@@ -1273,28 +1179,24 @@ const SanskritDecoder: React.FC = () => {
 
                 />
 
-                <div className="text-[10px] text-gray-600 font-mono">
+                <div className="decoder-identifier">
 
                   graph_id: {graph.graph_id} · snapshot_hash:{" "}
 
-                  {graph.metadata.source_snapshot_hash?.slice(0, 16)}
+                  {graph.metadata.source_snapshot_hash}
 
                 </div>
 
               </div>
+              ) : (
+                <p className="text-sm text-gray-300">This response did not include a knowledge graph.</p>
+              ))}
+            </div>
 
-            )}
-
-
-
-            {/* ── Provenance Tab ───────────────────────────────────────── */}
-
-            {activeTab === "provenance" && provenance && (
-
+            <div {...panelProps("provenance")}>
+              {activeTab === "provenance" && (
               <div className="space-y-4">
-
-                {/* Replay banner */}
-
+                {provenance ? (
                 <div className={`flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm ${
 
                   provenance.replay_safe
@@ -1319,41 +1221,45 @@ const SanskritDecoder: React.FC = () => {
 
                     {provenance.replay_safe
 
-                      ? "Execution is replay-safe — deterministic output guaranteed"
+                      ? "Runtime reports this execution as replay-safe"
 
                       : "Replay safety flag NOT set"}
 
                   </span>
 
                 </div>
+                ) : (
+                  <p className="text-sm text-gray-300">This response did not include decoder provenance.</p>
+                )}
 
 
 
                 {/* Metadata */}
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 
                   {[
 
-                    { label: "Registry Version", value: provenance.registry_version },
+                    { label: "Registry Version", value: provenance?.registry_version },
 
-                    { label: "Schema Version", value: provenance.schema_version },
+                    { label: "Schema Version", value: provenance?.schema_version ?? result.schema_version },
 
-                    { label: "Concept ID", value: provenance.lineage?.concept_id },
+                    { label: "Concept ID", value: provenance?.lineage?.concept_id },
 
                     { label: "Trace ID", value: result?.trace_id },
 
-                    { label: "Response Hash", value: result?.response_hash?.slice(0, 20) + "…" },
+                    { label: "Response Hash", value: result.response_hash },
 
-                    { label: "Replay Key", value: result?.replay?.replay_key?.slice(0, 20) + "…" },
+                    { label: "Replay Key", value: result.replay?.replay_key },
+                    { label: "Replay Safe", value: typeof result.replay?.replay_safe === "boolean" ? String(result.replay.replay_safe) : undefined },
 
                   ].map(({ label, value }) => (
 
                     <div key={label} className="p-3 rounded-lg bg-gray-900/40 border border-gray-800/40">
 
-                      <div className="text-gray-600 text-[10px] uppercase tracking-wider mb-0.5">{label}</div>
+                      <div className="decoder-muted text-[10px] uppercase tracking-wider mb-0.5">{label}</div>
 
-                      <div className="text-gray-300 text-xs font-mono break-all">{value ?? "—"}</div>
+                      <div className="decoder-identifier">{value ?? "—"}</div>
 
                     </div>
 
@@ -1365,12 +1271,16 @@ const SanskritDecoder: React.FC = () => {
 
                 {/* Source documents */}
 
+                {provenance && (
                 <div>
 
-                  <div className="text-gray-500 text-xs mb-2 uppercase tracking-wider">Source Documents</div>
+                  <div className="decoder-muted text-xs mb-2 uppercase tracking-wider">Source Documents</div>
 
                   <div className="space-y-2">
 
+                    {!provenance.source_documents?.length && (
+                      <p className="text-sm text-gray-300">No source documents were supplied.</p>
+                    )}
                     {provenance.source_documents?.map((doc, i) => (
 
                       <div key={i} className="p-3 rounded-lg bg-gray-900/40 border border-gray-800/40">
@@ -1383,15 +1293,15 @@ const SanskritDecoder: React.FC = () => {
 
                         </div>
 
-                        <div className="grid grid-cols-2 gap-x-4 text-[10px] text-gray-500">
+                        <div className="grid grid-cols-2 gap-x-4 text-[10px] decoder-muted">
 
                           <span>Source: <span className="text-gray-400">{doc.source}</span></span>
 
                           <span>Evidence: <span className="text-gray-400">{doc.evidence_type}</span></span>
 
-                          <span className="col-span-2 font-mono">
+                          <span className="col-span-2 decoder-identifier">
 
-                            hash: {doc.content_hash?.slice(0, 24)}
+                            hash: {doc.content_hash}
 
                           </span>
 
@@ -1404,16 +1314,17 @@ const SanskritDecoder: React.FC = () => {
                   </div>
 
                 </div>
+                )}
 
 
 
                 {/* Lineage path */}
 
-                {provenance.lineage?.source_path && (
+                {provenance?.lineage?.source_path && (
 
                   <div className="p-3 rounded-lg bg-purple-950/20 border border-purple-800/30">
 
-                    <div className="text-gray-500 text-[10px] uppercase tracking-wider mb-1">
+                    <div className="decoder-muted text-[10px] uppercase tracking-wider mb-1">
 
                       Knowledge Lineage
 
@@ -1425,9 +1336,9 @@ const SanskritDecoder: React.FC = () => {
 
                     </div>
 
-                    <div className="font-mono text-gray-600 text-[10px] mt-0.5">
+                    <div className="decoder-identifier mt-1">
 
-                      hash: {provenance.lineage.content_hash?.slice(0, 24)}
+                      hash: {provenance.lineage.content_hash}
 
                     </div>
 
@@ -1443,7 +1354,7 @@ const SanskritDecoder: React.FC = () => {
 
                   <div className="p-4 rounded-xl bg-gray-900/40 border border-gray-800/40">
 
-                    <div className="text-gray-500 text-xs uppercase tracking-wider mb-2">
+                    <div className="decoder-muted text-xs uppercase tracking-wider mb-2">
 
                       Governance State
 
@@ -1451,25 +1362,25 @@ const SanskritDecoder: React.FC = () => {
 
                     <div className="space-y-1.5 text-xs">
 
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-2">
 
-                        <span className="text-gray-500">Governance</span>
+                        <span className="decoder-muted">Governance</span>
 
                         <span className="text-gray-300 font-mono">{govResponse.governance_state}</span>
 
                       </div>
 
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-2">
 
-                        <span className="text-gray-500">Research Class</span>
+                        <span className="decoder-muted">Research Class</span>
 
                         <span className="text-gray-300 font-mono">{govResponse.research_classification}</span>
 
                       </div>
 
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-2">
 
-                        <span className="text-gray-500">Evidence Types</span>
+                        <span className="decoder-muted">Evidence Types</span>
 
                         <div className="flex gap-1 flex-wrap justify-end">
 
@@ -1487,7 +1398,7 @@ const SanskritDecoder: React.FC = () => {
 
                       </div>
 
-                      <div className="text-gray-600 text-[10px] mt-2 leading-relaxed">
+                      <div className="decoder-muted text-[10px] mt-2 leading-relaxed">
 
                         {govResponse.evidence_classification?.notes}
 
@@ -1501,7 +1412,8 @@ const SanskritDecoder: React.FC = () => {
 
               </div>
 
-            )}
+              )}
+            </div>
 
           </>
 
@@ -1513,23 +1425,19 @@ const SanskritDecoder: React.FC = () => {
 
         {!loading && !result && !error && (
 
-          <div className="text-center py-16 space-y-4">
+          <div className="decoder-state decoder-state--idle">
 
-            <div className="text-6xl opacity-20 select-none">ॐ</div>
+            <div className="decoder-state__emblem" lang="sa" aria-hidden="true">ॐ</div>
 
-            <div className="text-gray-600 text-sm">
+            <h2>Start with a Sanskrit concept</h2>
 
-              Enter any Sanskrit concept above to decode its civilizational meaning
-
-            </div>
-
-            <div className="text-gray-700 text-xs max-w-md mx-auto">
+            <div className="decoder-state__description">
 
               The decoder exposes Śabda, Dhātu, Vyākaraṇa, Nirukta, Bīja, Tattva, Śakti,
 
-              35 knowledge layers, and the full civilizational knowledge graph —
+              35 knowledge layers, and the civilizational knowledge graph,
 
-              all source-backed and provenance-tagged.
+              with source and provenance details when supplied.
 
             </div>
 
@@ -1539,7 +1447,7 @@ const SanskritDecoder: React.FC = () => {
 
       </div>
 
-    </div>
+    </main>
 
   );
 
