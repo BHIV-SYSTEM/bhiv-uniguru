@@ -46,7 +46,7 @@ from integrations import BucketTelemetryClient, CoreReaderClient, LanguageAdapte
 from service.live_service import LiveUniGuruService
 from service.query_classifier import QueryType, classify_query
 from service.guru_models import Guru, CreateGuruRequest, guru_storage
-from service.auth_service import auth_service
+from service.auth_service import AuthServiceUnavailableError, auth_service
 from service.chat_storage import ChatSessionStore
 from stt import STTEngine, STTUnavailableError
 from security import AuditEmitter, JWTClaims, RBACEnforcer, ReplayMitigationTable, RS256Verifier
@@ -983,9 +983,21 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse(status_code=422, content={"detail": exc.errors()})
 
 
+def _resolve_request_id(request: Request) -> str:
+    raw_id = (request.headers.get("X-Request-ID") or "").strip()
+    if raw_id:
+        try:
+            return str(uuid.UUID(raw_id))
+        except (ValueError, AttributeError, TypeError):
+            pass
+    return str(uuid.uuid4())
+
+
 @app.middleware("http")
 async def observability_and_throttle(request: Request, call_next):
     started = time.perf_counter()
+    request_id = _resolve_request_id(request)
+    request.state.request_id = request_id
     rate_rule = _rate_limit_rule_for_path(request.url.path)
     applied_limit = _RATE_LIMIT_MAX_REQUESTS
     if rate_rule is not None:
@@ -1001,7 +1013,7 @@ async def observability_and_throttle(request: Request, call_next):
             _log_event(
                 event="rate_limit_enforced",
                 payload={
-                    "request_id": str(uuid.uuid4()),
+                    "request_id": request_id,
                     "client_ip": client_id,
                     "scope": scope_name,
                     "path": request.url.path,
@@ -1014,18 +1026,25 @@ async def observability_and_throttle(request: Request, call_next):
                     "Retry-After": str(retry_after),
                     "X-RateLimit-Limit": str(applied_limit),
                     "X-RateLimit-Window-Seconds": str(_RATE_LIMIT_WINDOW_SECONDS),
+                    "X-Request-ID": request_id,
                 },
             )
 
     try:
         response = await call_next(request)
-    except Exception:
+    except Exception as exc:
         latency_ms = (time.perf_counter() - started) * 1000
-        request_id = str(uuid.uuid4())
+        exc_type = type(exc).__name__
         if _metrics_collector is not None:
             _metrics_collector.record_request_latency(latency_ms, route=request.url.path)
             _metrics_collector.record_failure("internal_error")
-        logger.exception("Unhandled request failure request_id=%s path=%s", request_id, request.url.path)
+        logger.exception(
+            "Unhandled request failure request_id=%s method=%s path=%s error_type=%s",
+            request_id,
+            request.method,
+            request.url.path,
+            exc_type,
+        )
         response = JSONResponse(
             status_code=500,
             content={
@@ -1039,10 +1058,9 @@ async def observability_and_throttle(request: Request, call_next):
         _METRICS["requests_by_status"][str(response.status_code)] += 1
     _save_metrics_snapshot()
 
-    # Emit structured log entry for every request
+    # Emit structured log entry for every request using the same request_id
     if _structured_logger is not None:
         try:
-            _request_id = str(uuid.uuid4())
             _error_class = None
             if response.status_code >= 500:
                 _error_class = "internal_error"
@@ -1053,7 +1071,7 @@ async def observability_and_throttle(request: Request, call_next):
             elif response.status_code == 422:
                 _error_class = "invalid_request"
             _structured_logger.log_request(
-                request_id=_request_id,
+                request_id=request_id,
                 route=request.url.path,
                 method=request.method,
                 latency_ms=round(latency_ms, 3),
@@ -1063,6 +1081,8 @@ async def observability_and_throttle(request: Request, call_next):
             )
         except Exception:
             pass  # Never let observability break request handling
+
+    response.headers["X-Request-ID"] = request_id
 
     response.headers["X-RateLimit-Limit"] = str(applied_limit)
     response.headers["X-RateLimit-Window-Seconds"] = str(_RATE_LIMIT_WINDOW_SECONDS)
@@ -1983,9 +2003,19 @@ async def chat_upload_file(
 
     from backend.retrieval.document_rag_manager import UPLOAD_DOCS_DIR, get_document_rag_manager
     temp_dir = UPLOAD_DOCS_DIR / chat_id
-    temp_path, safe_filename = await _save_upload_safely(file, temp_dir, _CHAT_UPLOAD_EXTENSIONS)
-
     mgr = get_document_rag_manager()
+    fallback_name = Path((file.filename or "document").strip()).name or "document"
+    try:
+        temp_path, safe_filename = await _save_upload_safely(file, temp_dir, _CHAT_UPLOAD_EXTENSIONS)
+    except HTTPException as exc:
+        mgr.record_failed_upload(
+            session_id=chat_id,
+            user_id=user_id,
+            file_name=fallback_name,
+            error=str(exc.detail),
+        )
+        raise
+
     try:
         doc_record = mgr.process_and_index_file(
             temp_path,
@@ -1996,13 +2026,20 @@ async def chat_upload_file(
         )
     except PermissionError as exc:
         temp_path.unlink(missing_ok=True)
+        mgr.record_failed_upload(session_id=chat_id, user_id=user_id, file_name=safe_filename, error=str(exc))
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         temp_path.unlink(missing_ok=True)
+        mgr.record_failed_upload(session_id=chat_id, user_id=user_id, file_name=safe_filename, error=str(exc))
         raise HTTPException(status_code=400, detail=str(exc))
     except RuntimeError as exc:
         temp_path.unlink(missing_ok=True)
+        mgr.record_failed_upload(session_id=chat_id, user_id=user_id, file_name=safe_filename, error=str(exc))
         raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        temp_path.unlink(missing_ok=True)
+        mgr.record_failed_upload(session_id=chat_id, user_id=user_id, file_name=safe_filename, error=str(exc))
+        raise HTTPException(status_code=500, detail=f"Failed to process '{safe_filename}': {exc}")
 
     with _CHAT_LOCK:
         chat = _CHAT_SESSIONS.get(chat_id)
@@ -2088,6 +2125,30 @@ async def scan_image_text_endpoint(raw_request: Request, image: UploadFile = Fil
         temp_path.unlink(missing_ok=True)
 
 
+_DOCUMENT_TARGET_REGEX = re.compile(
+    r"(?:\b(?:attached\s+file|this\s+attachment|this\s+document|the\s+document|uploaded\s+document|"
+    r"this\s+file|this\s+report|this\s+proposal|this\s+docx|this\s+pdf|summarize\s+this|"
+    r"review\s+and\s+help\s+with\s+this\s+attachment)\b|[\w\-.]+\.(?:docx?|pdf|pptx?|xlsx?|txt|md|csv)\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_document_targeted_prompt(
+    query: str,
+    failed_upload: Optional[Dict[str, Any]],
+    document_only: bool,
+) -> bool:
+    if document_only:
+        return True
+    q_low = (query or "").strip().lower()
+    if not q_low:
+        return False
+    if failed_upload and failed_upload.get("file_name"):
+        if str(failed_upload["file_name"]).lower() in q_low:
+            return True
+    return bool(_DOCUMENT_TARGET_REGEX.search(q_low))
+
+
 @app.post("/chat/new", tags=["Chat"], summary="Send Message To Chat")
 def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, Any]:
     message = str(request_body.get("message") or "").strip()
@@ -2131,6 +2192,7 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
 
     from backend.retrieval.document_rag_manager import get_document_rag_manager
     doc_rag_manager = get_document_rag_manager()
+    request_id = getattr(getattr(raw_request, "state", None), "request_id", None) or str(uuid.uuid4())
 
     # 1. Process any structured attachments in request body
     incoming_attachments = request_body.get("attachments") or request_body.get("files") or []
@@ -2145,6 +2207,9 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
                     raise HTTPException(status_code=403, detail=str(exc))
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc))
+                except (RuntimeError, OSError) as exc:
+                    logger.exception("chat_new attachment indexing failed request_id=%s error_type=%s", request_id, type(exc).__name__)
+                    raise HTTPException(status_code=503, detail=f"Document indexing service unavailable: {type(exc).__name__}")
 
     # 2. Check if message contains client-extracted document text [PDF: ...], [Document: ...], [File: ...]
     doc_match = re.search(r"\[(?:PDF|Document|File|Image):\s*([^\]]+)\]\s*\n([\s\S]+)", message)
@@ -2159,6 +2224,9 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
                 raise HTTPException(status_code=403, detail=str(exc))
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
+            except (RuntimeError, OSError) as exc:
+                logger.exception("chat_new extracted-text indexing failed request_id=%s error_type=%s", request_id, type(exc).__name__)
+                raise HTTPException(status_code=503, detail=f"Document indexing service unavailable: {type(exc).__name__}")
         effective_message = message[:doc_match.start()].strip()
         if not effective_message:
             effective_message = "give me a summary of this document"
@@ -2170,43 +2238,93 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
 
     user_msg = {"sender": "user", "content": clean_query, "timestamp": _utc_now_iso()}
     with _CHAT_LOCK:
-        chat["messages"].append(user_msg)
+        chat.setdefault("messages", []).append(user_msg)
         chat["lastActivity"] = _utc_now_iso()
         _CHAT_SESSIONS[chat_id] = chat
 
-    session_docs = doc_rag_manager.get_session_documents(chat_id)
+    try:
+        session_docs = doc_rag_manager.get_session_documents(chat_id)
+    except (RuntimeError, OSError) as exc:
+        logger.exception("chat_new session document lookup failed request_id=%s error_type=%s", request_id, type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Document store temporarily unavailable.")
     active_doc_ids = [d.document_id for d in session_docs if d.user_id == user_id]
     has_session_docs = bool(active_doc_ids)
+    latest_failed_upload = doc_rag_manager.get_latest_failed_upload(chat_id, user_id=user_id)
+    document_only_flag = bool(request_body.get("documentOnly"))
+    doc_targeted = _is_document_targeted_prompt(clean_query, latest_failed_upload, document_only_flag)
 
     try:
         trace_id = f"chat_{chat_id}_{uuid.uuid5(uuid.NAMESPACE_URL, clean_query).hex[:12]}"
-        adapted = language_adapter.normalize_query(clean_query)
+        if latest_failed_upload is not None and doc_targeted:
+            failed_name = str(latest_failed_upload.get("file_name") or "the uploaded document")
+            failed_err = str(latest_failed_upload.get("error") or "Document processing failed.")
+            answer = (
+                f"The attached document '{failed_name}' could not be processed ({failed_err}), "
+                "so I cannot answer from it. Please upload a readable document and try again."
+            )
+            router_response = {
+                "decision": "abstain",
+                "answer": answer,
+                "verification_status": "NO_VERIFIED_KNOWLEDGE",
+                "claim_status": "INSUFFICIENT_EVIDENCE",
+                "source_type": "document_unavailable",
+                "verified": False,
+                "retrieved_evidence": False,
+                "retrieval_performed": False,
+                "retrieved_chunks": [],
+                "citations": [],
+                "structured_citations": [],
+                "confidence": 0.0,
+                "confidence_breakdown": {"overall": 0.0},
+            }
+        elif not has_session_docs and doc_targeted:
+            answer = (
+                "No processed document is available in this chat session to answer your document request. "
+                "Please upload a readable document and try again."
+            )
+            router_response = {
+                "decision": "abstain",
+                "answer": answer,
+                "verification_status": "NO_VERIFIED_KNOWLEDGE",
+                "claim_status": "INSUFFICIENT_EVIDENCE",
+                "source_type": "document_unavailable",
+                "verified": False,
+                "retrieved_evidence": False,
+                "retrieval_performed": False,
+                "retrieved_chunks": [],
+                "citations": [],
+                "structured_citations": [],
+                "confidence": 0.0,
+                "confidence_breakdown": {"overall": 0.0},
+            }
+        else:
+            adapted = language_adapter.normalize_query(clean_query)
 
-        # Route ALL conversational and document requests through ConversationRouter -> CentralOrchestrator
-        history_messages = _merge_conversation_history(chat, request_body, exclude_last=True)
-        router_response = conversation_router.route_query(
-            query=adapted.normalized_query,
-            context={
-                "caller": user_id,
-                "user_id": user_id,
-                "session_id": chat_id,
-                "source_language": adapted.source_language,
-                "target_language": adapted.target_language,
-                "allow_web": False,
-                "conversation_history": history_messages,
-                "has_session_documents": has_session_docs,
-                "active_document_ids": active_doc_ids,
-                "document_only": bool(request_body.get("documentOnly")),
-            },
-        )
-        router_response = language_adapter.localize_response(
-            router_response,
-            source_language=adapted.source_language,
-            target_language=adapted.target_language,
-        )
-        answer = str(router_response.get("answer") or "I could not generate a response.")
+            # Route ALL conversational and document requests through ConversationRouter -> CentralOrchestrator
+            history_messages = _merge_conversation_history(chat, request_body, exclude_last=True)
+            router_response = conversation_router.route_query(
+                query=adapted.normalized_query,
+                context={
+                    "caller": user_id,
+                    "user_id": user_id,
+                    "session_id": chat_id,
+                    "source_language": adapted.source_language,
+                    "target_language": adapted.target_language,
+                    "allow_web": False,
+                    "conversation_history": history_messages,
+                    "has_session_documents": has_session_docs,
+                    "active_document_ids": active_doc_ids,
+                    "document_only": document_only_flag,
+                },
+            )
+            router_response = language_adapter.localize_response(
+                router_response,
+                source_language=adapted.source_language,
+                target_language=adapted.target_language,
+            ) or {}
+            answer = str(router_response.get("answer") or "I could not generate a response.")
     except Exception as exc:
-        logger.exception("chat_new ask pipeline failed: %s", exc)
+        logger.exception("chat_new ask pipeline failed request_id=%s error_type=%s: %s", request_id, type(exc).__name__, exc)
         router_response = {}
         answer = "I am still learning this topic, please try again."
 
@@ -2335,7 +2453,11 @@ def chat_stream(request_body: Dict[str, Any], raw_request: Request) -> Streaming
             logger.exception("chat_stream failed: %s", exc)
             yield f"data: {json.dumps({'type': 'error', 'error': 'Streaming generation failed'})}\n\n"
 
-    return StreamingResponse(_event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 def _send_password_reset_email(email: str, token: str) -> None:
     """Send a password reset link using configured SMTP credentials."""
@@ -2443,6 +2565,9 @@ def user_login(request_body: Dict[str, Any]) -> Dict[str, Any]:
             "name": result["user"]["name"]
         }
     except Exception as e:
+        if isinstance(e, AuthServiceUnavailableError) or getattr(e, "is_service_unavailable", False):
+            logger.warning("Login blocked because primary auth DB is unavailable: %s", type(e).__name__)
+            raise HTTPException(status_code=503, detail=str(e))
         logger.error(f"Login failed: {e}")
         if _DEMO_AUTH_ENABLED:
             demo_user = _issue_demo_user(email.strip().lower(), email.strip(), email.split('@')[0].title())
@@ -2478,6 +2603,9 @@ def user_signup(request_body: Dict[str, Any]) -> Dict[str, Any]:
             "navigateUrl": "/chatpage"
         }
     except Exception as e:
+        if isinstance(e, AuthServiceUnavailableError) or getattr(e, "is_service_unavailable", False):
+            logger.warning("Signup blocked because primary auth DB is unavailable: %s", type(e).__name__)
+            raise HTTPException(status_code=503, detail=str(e))
         logger.error(f"Signup failed: {e}")
         detail = str(e)
         if _DEMO_AUTH_ENABLED:

@@ -3098,7 +3098,26 @@ const ChatContainer: React.FC = () => {
     }
 
     try {
-      const { extractedContent, resolvedChatId } = await processAttachments(attachedFiles);
+      const { extractedContent, resolvedChatId, failedAttachments } = await processAttachments(attachedFiles);
+      if (failedAttachments.length > 0) {
+        const failureSummary = failedAttachments
+          .map((f) => `- **${f.fileName}**: ${f.errorMessage}`)
+          .join("\n");
+        const failureBotMessage: Message = {
+          text: `Unable to process the attached document(s), so your prompt was not sent for document analysis:\n\n${failureSummary}\n\nPlease verify the file contains readable text and try again.`,
+          sender: "bot",
+          timestamp: new Date(),
+          retrieved_chunks: [],
+        };
+        setMessages(prev => {
+          const newMessages = [...prev];
+          newMessages.pop();
+          newMessages.push(failureBotMessage);
+          return newMessages;
+        });
+        return;
+      }
+
       const targetChatId = resolvedChatId || currentChatId || undefined;
 
       let fullMessage = (userMessage + extractedContent).trim();
@@ -3513,11 +3532,16 @@ const ChatContainer: React.FC = () => {
 
   const processAttachments = async (
     filesToProcess: FileAttachment[]
-  ): Promise<{ extractedContent: string; resolvedChatId?: string }> => {
-    if (filesToProcess.length === 0) return { extractedContent: '' };
+  ): Promise<{
+    extractedContent: string;
+    resolvedChatId?: string;
+    failedAttachments: Array<{ fileName: string; errorMessage: string }>;
+  }> => {
+    if (filesToProcess.length === 0) return { extractedContent: '', failedAttachments: [] };
 
     let extractedContent = '';
     let resolvedChatId: string | undefined = currentChatId || undefined;
+    const failedAttachments: Array<{ fileName: string; errorMessage: string }> = [];
 
     for (const attachment of filesToProcess) {
       try {
@@ -3550,6 +3574,9 @@ const ChatContainer: React.FC = () => {
           if (result && result.chatId && !resolvedChatId) {
             resolvedChatId = result.chatId;
           }
+          if (result && result.success === false) {
+            throw new Error(result.message || result.detail || `Failed to process ${attachment.file.name}`);
+          }
           if (result && result.extractedText) {
             extractedContent += `\n\n[Document: ${attachment.file.name}]\n${result.extractedText}`;
             toast.success(`Document processed successfully!`, { id: `process-${attachment.id}`, icon: '📎' });
@@ -3557,13 +3584,27 @@ const ChatContainer: React.FC = () => {
             toast.success(`Document attached (${attachment.file.name})`, { id: `process-${attachment.id}`, icon: '📎' });
           }
         }
-      } catch (error) {
+      } catch (error: any) {
         console.error(`Error processing ${attachment.file.name}:`, error);
-        toast.error(`Failed to process ${attachment.file.name}`, { id: `process-${attachment.id}` });
+        const isTimeout =
+          error?.code === 'ECONNABORTED' ||
+          String(error?.message || '').toLowerCase().includes('timeout');
+        const errorMessage =
+          error?.response?.data?.detail ||
+          error?.response?.data?.message ||
+          (isTimeout ? 'Upload timed out while processing the document.' : error?.message) ||
+          'Document processing failed.';
+        failedAttachments.push({
+          fileName: attachment.file.name,
+          errorMessage: String(errorMessage),
+        });
+        toast.error(`Failed to process ${attachment.file.name}: ${errorMessage}`, {
+          id: `process-${attachment.id}`,
+        });
       }
     }
 
-    return { extractedContent, resolvedChatId };
+    return { extractedContent, resolvedChatId, failedAttachments };
   };
 
   // Handle click outside to close sidebar

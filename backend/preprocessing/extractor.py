@@ -323,9 +323,49 @@ class DocumentExtractor:
         blocks: List[ContentBlock] = []
         raw_parts: List[str] = []
         warnings: List[str] = []
+        seen_texts: set[str] = set()
         order_idx = 0
         table_count = 0
         heading_count = 0
+        textbox_count = 0
+        header_footer_count = 0
+        embedded_images_count = 0
+
+        w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+        def _append_block(
+            text: str,
+            block_type: ContentBlockType = ContentBlockType.PARAGRAPH,
+            heading_level: Optional[int] = None,
+            metadata: Optional[Dict[str, Any]] = None,
+            raw_prefix: Optional[str] = None,
+        ) -> None:
+            nonlocal order_idx
+            cleaned = text.strip()
+            if not cleaned or cleaned in seen_texts:
+                return
+            seen_texts.add(cleaned)
+            blocks.append(
+                ContentBlock(
+                    block_id=f"{doc_id}_b{order_idx}",
+                    block_type=block_type,
+                    text=cleaned,
+                    page_number=1,
+                    heading_level=heading_level,
+                    metadata=metadata or {},
+                    order_index=order_idx,
+                )
+            )
+            raw_parts.append(f"{raw_prefix}{cleaned}" if raw_prefix else cleaned)
+            order_idx += 1
+
+        try:
+            with zipfile.ZipFile(path) as z_probe:
+                embedded_images_count = sum(
+                    1 for name in z_probe.namelist() if name.startswith("word/media/") and not name.endswith("/")
+                )
+        except Exception:
+            embedded_images_count = 0
 
         try:
             import docx
@@ -339,18 +379,7 @@ class DocumentExtractor:
                 h_level = 1 if "heading 1" in style_name else (2 if "heading 2" in style_name else (3 if "heading 3" in style_name else None))
                 if b_type == ContentBlockType.HEADING:
                     heading_count += 1
-
-                c_block = ContentBlock(
-                    block_id=f"{doc_id}_b{order_idx}",
-                    block_type=b_type,
-                    text=txt,
-                    page_number=1,
-                    heading_level=h_level,
-                    order_index=order_idx,
-                )
-                blocks.append(c_block)
-                raw_parts.append(txt)
-                order_idx += 1
+                _append_block(txt, block_type=b_type, heading_level=h_level)
 
             for t_idx, table in enumerate(doc.tables, start=1):
                 table_count += 1
@@ -360,42 +389,87 @@ class DocumentExtractor:
                     if any(row_cells):
                         table_rows.append(" | ".join(row_cells))
                 table_text = "\n".join(table_rows)
-                if table_text:
-                    t_block = ContentBlock(
-                        block_id=f"{doc_id}_t{t_idx}_b{order_idx}",
-                        block_type=ContentBlockType.TABLE,
-                        text=table_text,
-                        page_number=1,
-                        metadata={"table_index": t_idx, "rows": len(table_rows)},
-                        order_index=order_idx,
+                if table_text and table_text not in seen_texts:
+                    seen_texts.add(table_text)
+                    blocks.append(
+                        ContentBlock(
+                            block_id=f"{doc_id}_t{t_idx}_b{order_idx}",
+                            block_type=ContentBlockType.TABLE,
+                            text=table_text,
+                            page_number=1,
+                            metadata={"table_index": t_idx, "rows": len(table_rows)},
+                            order_index=order_idx,
+                        )
                     )
-                    blocks.append(t_block)
                     raw_parts.append(f"[Table {t_idx}]\n{table_text}")
                     order_idx += 1
+
+            # Headers and footers across sections (deduped)
+            for section in getattr(doc, "sections", []):
+                for hf_label, hf in (("header", getattr(section, "header", None)), ("footer", getattr(section, "footer", None))):
+                    if hf is None:
+                        continue
+                    for p in getattr(hf, "paragraphs", []):
+                        txt = p.text.strip()
+                        if txt and txt not in seen_texts:
+                            header_footer_count += 1
+                            _append_block(txt, metadata={"region": hf_label})
+                    for tbl in getattr(hf, "tables", []):
+                        hf_rows = []
+                        for row in tbl.rows:
+                            row_cells = [cell.text.strip() for cell in row.cells]
+                            if any(row_cells):
+                                hf_rows.append(" | ".join(row_cells))
+                        hf_table_text = "\n".join(hf_rows)
+                        if hf_table_text and hf_table_text not in seen_texts:
+                            header_footer_count += 1
+                            _append_block(hf_table_text, block_type=ContentBlockType.TABLE, metadata={"region": hf_label})
+
+            # Textboxes (w:txbxContent) inside body, headers, and footers
+            xml_elements = [doc.element.body]
+            for section in getattr(doc, "sections", []):
+                for hf in (getattr(section, "header", None), getattr(section, "footer", None)):
+                    if hf is not None and getattr(hf, "_element", None) is not None:
+                        xml_elements.append(hf._element)
+            for el in xml_elements:
+                if el is None:
+                    continue
+                for txbx in el.iter(f"{{{w_ns}}}txbxContent"):
+                    for p_el in txbx.iter(f"{{{w_ns}}}p"):
+                        t_parts = [t.text for t in p_el.iter(f"{{{w_ns}}}t") if t.text]
+                        tb_text = "".join(t_parts).strip()
+                        if tb_text and tb_text not in seen_texts:
+                            textbox_count += 1
+                            _append_block(tb_text, metadata={"region": "textbox"})
 
         except Exception as exc:
             # Fallback directly using zipfile + XML
             logger.info(f"python-docx failed or unavailable, fallback to XML: {exc}")
             try:
                 with zipfile.ZipFile(path) as z:
-                    xml_content = z.read("word/document.xml")
-                    root = ET.fromstring(xml_content)
-                    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-                    for p in root.iter(f"{{{ns['w']}}}p"):
-                        texts = [t.text for t in p.iter(f"{{{ns['w']}}}t") if t.text]
-                        if texts:
-                            p_txt = "".join(texts).strip()
-                            if p_txt:
-                                c_block = ContentBlock(
-                                    block_id=f"{doc_id}_b{order_idx}",
-                                    block_type=ContentBlockType.PARAGRAPH,
-                                    text=p_txt,
-                                    page_number=1,
-                                    order_index=order_idx,
-                                )
-                                blocks.append(c_block)
-                                raw_parts.append(p_txt)
-                                order_idx += 1
+                    xml_names = ["word/document.xml"]
+                    xml_names.extend(
+                        sorted(n for n in z.namelist() if re.match(r"^word/(header|footer)\d*\.xml$", n))
+                    )
+                    for xml_name in xml_names:
+                        if xml_name not in z.namelist():
+                            continue
+                        try:
+                            root = ET.fromstring(z.read(xml_name))
+                        except ET.ParseError as xml_err:
+                            if xml_name == "word/document.xml":
+                                raise xml_err
+                            warnings.append(f"Skipped malformed XML part '{xml_name}': {xml_err}")
+                            continue
+                        region = "body" if xml_name == "word/document.xml" else ("header" if "header" in xml_name else "footer")
+                        for p in root.iter(f"{{{w_ns}}}p"):
+                            texts = [t.text for t in p.iter(f"{{{w_ns}}}t") if t.text]
+                            if texts:
+                                p_txt = "".join(texts).strip()
+                                if p_txt and p_txt not in seen_texts:
+                                    if region != "body":
+                                        header_footer_count += 1
+                                    _append_block(p_txt, metadata={"region": region})
             except Exception as z_err:
                 return ExtractedDocument(
                     document_id=doc_id,
@@ -409,6 +483,10 @@ class DocumentExtractor:
                 )
 
         full_text = "\n\n".join(raw_parts).strip()
+        if not full_text and embedded_images_count > 0:
+            warnings.append(
+                f"DOCX contains {embedded_images_count} embedded image(s) with no extractable text; OCR is not enabled."
+            )
         status = ExtractionStatus.SUCCESS if full_text else ExtractionStatus.EMPTY
         return ExtractedDocument(
             document_id=doc_id,
@@ -422,7 +500,13 @@ class DocumentExtractor:
             blocks=blocks,
             raw_text=full_text,
             warnings=warnings,
-            metadata={"headings_detected": heading_count, "tables_extracted": table_count},
+            metadata={
+                "headings_detected": heading_count,
+                "tables_extracted": table_count,
+                "headers_footers_extracted": header_footer_count,
+                "textboxes_extracted": textbox_count,
+                "embedded_images_count": embedded_images_count,
+            },
         )
 
     # -------------------------------------------------------------------------
