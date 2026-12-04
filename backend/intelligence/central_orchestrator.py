@@ -17,6 +17,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse, urlunparse
 
@@ -138,6 +139,7 @@ class CentralOrchestrator:
         self.top_p = _safe_float_env("UNIGURU_TOP_P", 0.9, 0.05, 1.0)
         self.connect_timeout = _safe_float_env("UNIGURU_LLM_CONNECT_TIMEOUT", 3.0, 0.5, 30.0)
         self.read_timeout = _safe_float_env("UNIGURU_LLM_READ_TIMEOUT", 60.0, 1.0, 300.0)
+        self.orchestration_timeout = _safe_float_env("UNIGURU_ORCHESTRATION_TIMEOUT_SECONDS", 165.0, 0.05, 300.0)
         self.max_retries = _safe_int_env("UNIGURU_LLM_MAX_RETRIES", 1, 0, 3)
         self._tokenizer: Any = None
         self._tokenizer_checked: bool = False
@@ -150,7 +152,26 @@ class CentralOrchestrator:
             "inference_timeouts": 0,
             "request_cancellations": 0,
         }
-        self._last_synthesis_fallback: bool = False
+        self._budget_state = threading.local()
+
+    @property
+    def _last_synthesis_fallback(self) -> bool:
+        return bool(getattr(self._budget_state, "synthesis_fallback", False))
+
+    @_last_synthesis_fallback.setter
+    def _last_synthesis_fallback(self, value: bool) -> None:
+        self._budget_state.synthesis_fallback = bool(value)
+
+    def _get_remaining_budget(self) -> Optional[float]:
+        deadline = getattr(self._budget_state, "deadline", None)
+        if deadline is None:
+            return None
+        return deadline - time.monotonic()
+
+    def _record_qwen_call(self) -> None:
+        calls = getattr(self._budget_state, "qwen_calls", None)
+        if calls is not None:
+            self._budget_state.qwen_calls = calls + 1
 
     def get_llm_metrics(self) -> Dict[str, int]:
         with self._metrics_lock:
@@ -191,7 +212,12 @@ class CentralOrchestrator:
     # ------------------------------------------------------------------
     # Step 1: Intent & Task Planning (Qwen LLM Driven with Schema Validation)
     # ------------------------------------------------------------------
-    def plan(self, query: str, context: Optional[ConversationContext] = None) -> OrchestrationPlan:
+    def plan(
+        self,
+        query: str,
+        context: Optional[ConversationContext] = None,
+        deadline: Optional[float] = None,
+    ) -> OrchestrationPlan:
         """
         Ask Qwen to analyze intent and determine necessary tool invocations.
         Uses structured JSON schema. Falls back safely if LLM returns invalid JSON or is offline.
@@ -308,6 +334,32 @@ class CentralOrchestrator:
         raw_plan_text = self._call_qwen(plan_messages, query=query, max_tokens=512)
         parsed_plan = self._parse_and_validate_plan(raw_plan_text, query, context)
         return parsed_plan
+
+    @staticmethod
+    def _should_use_deterministic_plan(query: str, context: Optional[ConversationContext] = None) -> bool:
+        """
+        Return True when deterministic heuristic planning is sufficient without
+        spending an extra Qwen round-trip. Complex multi-step or multi-capability
+        queries still use LLM planning when sufficient budget remains.
+        """
+        q_lower = (query or "").lower()
+        complex_cues = (
+            "and also",
+            "and then",
+            "compare",
+            "step-by-step",
+            "step by step",
+            "multi-step",
+            "research methodology",
+            "literature review",
+            "multiple documents",
+            "across documents",
+        )
+        if any(cue in q_lower for cue in complex_cues):
+            return False
+        if context and len(context.active_document_ids or []) > 1:
+            return False
+        return True
 
     @staticmethod
     def _extract_json_object(plan_text: str) -> Dict[str, Any]:
@@ -505,6 +557,7 @@ class CentralOrchestrator:
         calc_patterns = [
             r"calculate\s+[\d\+\-\*\/\^\(\)\.\s]+",
             r"solve\s+[\w\+\-\*\/\=\^\(\)\s]+",
+            r"(?:find\s+)?roots\s+of\s+",
             r"integrate\s+",
             r"derivative\s+of\s+",
             r"factor\s+[\w\^\+\-\s]+",
@@ -868,13 +921,43 @@ class CentralOrchestrator:
         if purpose == "synthesis":
             self._last_synthesis_fallback = False
 
+        min_call_budget = min(0.25, self.orchestration_timeout * 0.05)
+        remaining_before = self._get_remaining_budget()
+        if remaining_before is not None and remaining_before <= min_call_budget:
+            self._budget_state.budget_exhausted = True
+            self._inc_metric("inference_timeouts")
+            self._inc_metric("qwen_failure")
+            logger.warning(
+                "Skipping LLM (%s) call because orchestration budget is exhausted (remaining=%.2fs).",
+                purpose,
+                max(0.0, remaining_before),
+            )
+            if purpose == "planning":
+                return ""
+            self._last_synthesis_fallback = True
+            self._inc_metric("fallback_activations")
+            return self._fallback_synthesis(messages, query)
+
+        self._record_qwen_call()
+
         for attempt in range(1, attempts + 1):
+            remaining_now = self._get_remaining_budget()
+            if remaining_now is not None and remaining_now <= min_call_budget:
+                self._budget_state.budget_exhausted = True
+                self._inc_metric("inference_timeouts")
+                self._inc_metric("qwen_failure")
+                break
+            req_timeout = (
+                (min(self.connect_timeout, remaining_now), min(self.read_timeout, remaining_now))
+                if remaining_now is not None
+                else (self.connect_timeout, self.read_timeout)
+            )
             try:
                 resp = requests.post(
                     self.llm_url,
                     json=payload,
                     headers=headers,
-                    timeout=(self.connect_timeout, self.read_timeout),
+                    timeout=req_timeout,
                 )
                 if resp.status_code == 200:
                     try:
@@ -899,6 +982,10 @@ class CentralOrchestrator:
                     if resp.status_code in (429, 503):
                         self._inc_metric("queue_timeouts")
                     if attempt < attempts:
+                        rem_retry = self._get_remaining_budget()
+                        if rem_retry is not None and rem_retry <= 0.5:
+                            self._budget_state.budget_exhausted = True
+                            break
                         logger.warning("Transient HTTP %s from LLM (%s); retrying (%d/%d).", resp.status_code, redacted_url, attempt, attempts)
                         time.sleep(0.1 * attempt)
                         continue
@@ -917,7 +1004,10 @@ class CentralOrchestrator:
             except requests.exceptions.Timeout as exc:
                 self._inc_metric("inference_timeouts")
                 logger.warning("LLM (%s) timed out at %s (%d/%d): %s", purpose, redacted_url, attempt, attempts, type(exc).__name__)
-                if isinstance(exc, requests.exceptions.ConnectTimeout) and attempt < attempts:
+                rem_after = self._get_remaining_budget()
+                if rem_after is not None and rem_after <= 0.25:
+                    self._budget_state.budget_exhausted = True
+                if isinstance(exc, requests.exceptions.ConnectTimeout) and attempt < attempts and (rem_after is None or rem_after > 0.5):
                     time.sleep(0.1 * attempt)
                     continue
                 self._inc_metric("qwen_failure")
@@ -1064,11 +1154,60 @@ class CentralOrchestrator:
         5. Return Unified OrchestratedResponse
         """
         start_time = time.perf_counter()
+        mono_start = time.monotonic()
+        request_id = (
+            str(context.metadata.get("trace_id") or "")
+            if context and isinstance(context.metadata, dict)
+            else ""
+        ).strip() or f"orch_{uuid.uuid4().hex[:12]}"
         bounded_corrections = max(0, min(3, int(max_correction_attempts)))
 
-        # 1. Plan
+        prev_deadline = getattr(self._budget_state, "deadline", None)
+        prev_calls = getattr(self._budget_state, "qwen_calls", None)
+        prev_exhausted = getattr(self._budget_state, "budget_exhausted", False)
+        prev_fallback = getattr(self._budget_state, "synthesis_fallback", False)
+        self._budget_state.deadline = mono_start + self.orchestration_timeout
+        self._budget_state.qwen_calls = 0
+        self._budget_state.budget_exhausted = False
+        self._budget_state.synthesis_fallback = False
+
+        try:
+            return self._orchestrate_within_budget(
+                query=query,
+                context=context,
+                bounded_corrections=bounded_corrections,
+                start_time=start_time,
+                request_id=request_id,
+            )
+        finally:
+            self._budget_state.deadline = prev_deadline
+            self._budget_state.qwen_calls = prev_calls
+            self._budget_state.budget_exhausted = prev_exhausted
+            self._budget_state.synthesis_fallback = prev_fallback
+
+    def _orchestrate_within_budget(
+        self,
+        *,
+        query: str,
+        context: Optional[ConversationContext],
+        bounded_corrections: int,
+        start_time: float,
+        request_id: str,
+    ) -> OrchestratedResponse:
+        # 1. Plan (prefer deterministic heuristic plan for straightforward queries or low budget)
         t_plan = time.perf_counter()
-        plan = self.plan(query, context)
+        rem_for_plan = self._get_remaining_budget()
+        min_plan_budget = min(30.0, self.orchestration_timeout * 0.4)
+        if self._should_use_deterministic_plan(query, context) or (
+            rem_for_plan is not None and rem_for_plan < min_plan_budget
+        ):
+            plan = self._heuristic_fallback_plan(query, context)
+        else:
+            calls_before_plan = getattr(self._budget_state, "qwen_calls", 0) or 0
+            plan = self.plan(query, context)
+            if (getattr(self._budget_state, "qwen_calls", 0) or 0) == calls_before_plan:
+                # Account for mocked _call_qwen inside plan()
+                self._record_qwen_call()
         planning_ms = round((time.perf_counter() - t_plan) * 1000.0, 2)
 
         # 2. Execute tools
@@ -1188,9 +1327,16 @@ class CentralOrchestrator:
         # 3. Synthesize via Qwen 2.5 7B
         t_synth = time.perf_counter()
         prompt_messages = self.build_synthesis_prompt(query, tool_results, context)
+        calls_before_synth = getattr(self._budget_state, "qwen_calls", 0) or 0
         raw_answer = self._call_qwen(prompt_messages, query=query)
+        if (getattr(self._budget_state, "qwen_calls", 0) or 0) == calls_before_synth and not getattr(
+            self._budget_state, "budget_exhausted", False
+        ):
+            self._record_qwen_call()
+        synthesis_ms = round((time.perf_counter() - t_synth) * 1000.0, 2)
 
         # 4. Verify with bounded correction
+        t_ver = time.perf_counter()
         verification = self.verifier.verify_response(
             query=query,
             answer=raw_answer,
@@ -1199,11 +1345,24 @@ class CentralOrchestrator:
             is_document_query=is_doc,
             retrieval_insufficient=retrieval_insufficient,
         )
+        verification_ms = round((time.perf_counter() - t_ver) * 1000.0, 2)
 
         final_answer = raw_answer
         corrections_used = 0
+        correction_skipped_budget = False
+        t_corr = time.perf_counter()
+        min_corr_budget = min(10.0, self.orchestration_timeout * 0.2)
 
         while verification.status == VerificationStatus.VERIFICATION_FAILED and corrections_used < bounded_corrections:
+            rem_corr = self._get_remaining_budget()
+            if rem_corr is not None and rem_corr < min_corr_budget:
+                correction_skipped_budget = True
+                logger.warning(
+                    "Skipping bounded correction for request_id=%s due to insufficient remaining budget (remaining=%.2fs).",
+                    request_id,
+                    max(0.0, rem_corr),
+                )
+                break
             corrections_used += 1
             logger.info(
                 "Verification failed (%s). Triggering bounded correction %d/%d...",
@@ -1220,7 +1379,13 @@ class CentralOrchestrator:
             )
             prompt_messages.append({"role": "assistant", "content": final_answer})
             prompt_messages.append({"role": "user", "content": correction_prompt})
+            calls_before_corr = getattr(self._budget_state, "qwen_calls", 0) or 0
             corrected_answer = self._call_qwen(prompt_messages, query=query)
+            if (getattr(self._budget_state, "qwen_calls", 0) or 0) == calls_before_corr and not getattr(
+                self._budget_state, "budget_exhausted", False
+            ):
+                self._record_qwen_call()
+            t_ver2 = time.perf_counter()
             verification = self.verifier.verify_response(
                 query=query,
                 answer=corrected_answer,
@@ -1229,9 +1394,10 @@ class CentralOrchestrator:
                 is_document_query=is_doc,
                 retrieval_insufficient=retrieval_insufficient,
             )
+            verification_ms = round(verification_ms + (time.perf_counter() - t_ver2) * 1000.0, 2)
             final_answer = corrected_answer
 
-        synthesis_ms = round((time.perf_counter() - t_synth) * 1000.0, 2)
+        correction_ms = round((time.perf_counter() - t_corr) * 1000.0, 2)
 
         # Preserve deterministic calculation authority if Qwen still contradicts/omits it
         math_results = [r for r in tool_results if r.tool_name in ("computation_tool", "physics_tool") and r.success and isinstance(r.output, dict)]
@@ -1273,7 +1439,28 @@ class CentralOrchestrator:
             decision = "abstain"
             final_answer = "I could not find sufficient verified evidence in the available documents to answer this question accurately."
 
+        budget_exhausted = bool(getattr(self._budget_state, "budget_exhausted", False))
+        if budget_exhausted and decision == "answer" and self._last_synthesis_fallback:
+            decision = "timeout"
+
         latency_ms = (time.perf_counter() - start_time) * 1000.0
+        rem_final = self._get_remaining_budget()
+        remaining_budget_ms = round(max(0.0, rem_final * 1000.0), 2) if rem_final is not None else 0.0
+        qwen_calls = int(getattr(self._budget_state, "qwen_calls", 0) or 0)
+        orch_status = "timeout" if budget_exhausted else ("completed" if decision == "answer" else decision)
+
+        logger.info(
+            "Orchestration finished request_id=%s route=ROUTE_UNIGURU status=%s qwen_calls=%d planning_ms=%.1f synthesis_ms=%.1f correction_ms=%.1f verification_ms=%.1f total_ms=%.1f remaining_budget_ms=%.1f",
+            request_id,
+            orch_status,
+            qwen_calls,
+            planning_ms,
+            synthesis_ms,
+            correction_ms,
+            verification_ms,
+            latency_ms,
+            remaining_budget_ms,
+        )
 
         # 5. Return Unified Contract
         return OrchestratedResponse(
@@ -1294,13 +1481,21 @@ class CentralOrchestrator:
             structured_citations=verification.structured_citations,
             claim_status=verification.claim_status,
             debug_trace={
+                "request_id": request_id,
+                "route": "ROUTE_UNIGURU",
+                "status": orch_status,
+                "budget_exhausted": budget_exhausted,
+                "qwen_calls": qwen_calls,
                 "plan_reasoning": plan.reasoning,
                 "verification_explanation": verification.explanation,
-                "verification_latency_ms": verification.verification_latency_ms,
+                "verification_latency_ms": verification_ms,
                 "planning_latency_ms": planning_ms,
                 "tool_execution_latency_ms": tool_ms,
                 "synthesis_latency_ms": synthesis_ms,
+                "correction_latency_ms": correction_ms,
                 "correction_attempts": corrections_used,
+                "correction_skipped_budget": correction_skipped_budget,
+                "remaining_budget_ms": remaining_budget_ms,
                 "unresolved_verification_failure": unresolved_failure,
                 "retrieval_failed": retrieval_failed,
                 "unsupported_claims": verification.unsupported_claims,
