@@ -12,7 +12,6 @@ import logging
 import os
 import secrets
 import sqlite3
-import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,12 +24,6 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from service.mongodb import get_mongo_database, migration_marker, record_migration
 
 logger = logging.getLogger("uniguru.service.auth_service")
-
-
-class AuthServiceUnavailableError(RuntimeError):
-    """Raised when the configured primary authentication database is temporarily unavailable."""
-
-    is_service_unavailable = True
 
 _COMMON_WEAK_PASSWORDS = {
     "1234567890", "password123", "password1234", "qwerty12345", "1111111111",
@@ -90,25 +83,17 @@ class LocalAuthService:
         )
         self._use_mongo = False
         self._ready = False
-        self._mongo_degraded = False
-        self._last_mongo_retry_at: float = 0.0
         self._initialization_lock = Lock()
 
     def _ensure_ready(self) -> Database | None:
-        uri = os.getenv("MONGODB_URI", "").strip()
         if self._ready:
-            if self._use_mongo or self._database is not None or not uri:
-                return self._database
-            if (time.monotonic() - self._last_mongo_retry_at) < 30.0:
-                return None
+            return self._database
 
         with self._initialization_lock:
             if self._ready:
-                if self._use_mongo or self._database is not None or not uri:
-                    return self._database
-                if (time.monotonic() - self._last_mongo_retry_at) < 30.0:
-                    return None
+                return self._database
 
+            uri = os.getenv("MONGODB_URI", "").strip()
             if self._database is not None or uri:
                 try:
                     database = (
@@ -122,18 +107,14 @@ class LocalAuthService:
 
                     self._database = database
                     self._use_mongo = True
-                    self._mongo_degraded = False
                     self._ready = True
                     logger.info("LocalAuthService initialized with MongoDB backend")
                     return self._database
                 except Exception as exc:
-                    self._mongo_degraded = bool(uri)
-                    self._last_mongo_retry_at = time.monotonic()
                     logger.warning("MongoDB unavailable (%s); LocalAuthService falling back to SQLite", exc)
 
             self._init_sqlite()
             self._use_mongo = False
-            self._mongo_degraded = bool(uri)
             self._ready = True
             logger.info("LocalAuthService initialized with SQLite backend at %s", self._legacy_db_path)
             return None
@@ -209,10 +190,9 @@ class LocalAuthService:
                         "created_at": row["created_at"],
                         "is_active": bool(row["is_active"]),
                     }
-                    if database["users"].find_one({"email": user["email"]}) is None:
-                        database["users"].replace_one(
-                            {"_id": user["_id"]}, user, upsert=True
-                        )
+                    database["users"].replace_one(
+                        {"_id": user["_id"]}, user, upsert=True
+                    )
 
             if "sessions" in tables:
                 for row in connection.execute(
@@ -230,69 +210,6 @@ class LocalAuthService:
 
         record_migration(database, marker)
         logger.info("Imported legacy SQLite authentication data from %s", path)
-
-    def _mirror_user_to_sqlite(
-        self,
-        user_id: str,
-        email: str,
-        name: str,
-        password_hash: Optional[str],
-        created_at: str,
-        is_active: bool = True,
-    ) -> None:
-        """Best-effort mirror of user account into local SQLite so fallback logins never lose users."""
-        if self._legacy_db_path is None:
-            return
-        try:
-            self._init_sqlite()
-            with self._connect_sqlite() as conn:
-                conn.execute(
-                    """INSERT INTO users (id, email, name, password_hash, created_at, is_active)
-                       VALUES (?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(email) DO UPDATE SET
-                         name = excluded.name,
-                         password_hash = COALESCE(excluded.password_hash, users.password_hash),
-                         is_active = excluded.is_active""",
-                    (user_id, email, name, password_hash, created_at, 1 if is_active else 0),
-                )
-                conn.commit()
-        except Exception as exc:
-            logger.debug("Non-fatal SQLite user mirror skipped: %s", type(exc).__name__)
-
-    def _lookup_sqlite_user_and_sync_to_mongo(
-        self, norm_email: str, password: str
-    ) -> Optional[Dict[str, Any]]:
-        """If a user registered during SQLite fallback, verify and promote to MongoDB on login."""
-        if self._legacy_db_path is None or not self._legacy_db_path.is_file() or self._database is None:
-            return None
-        try:
-            with self._connect_sqlite() as conn:
-                row = conn.execute(
-                    "SELECT id, email, name, password_hash, created_at, is_active FROM users WHERE email = ?",
-                    (norm_email,),
-                ).fetchone()
-        except Exception:
-            return None
-        if not row or not row["is_active"]:
-            return None
-        if not self._verify_password(password, row["password_hash"] or ""):
-            return None
-
-        user_doc = {
-            "_id": str(row["id"]),
-            "email": str(row["email"]),
-            "name": str(row["name"]),
-            "password_hash": row["password_hash"],
-            "created_at": row["created_at"],
-            "is_active": True,
-        }
-        try:
-            self._database["users"].insert_one(user_doc)
-        except DuplicateKeyError:
-            existing = self._database["users"].find_one({"email": norm_email})
-            if existing is not None:
-                return existing
-        return user_doc
 
     @staticmethod
     def _hash_password(password: str) -> str:
@@ -369,10 +286,6 @@ class LocalAuthService:
         pwd_hash = self._hash_password(password)
 
         self._ensure_ready()
-        if self._mongo_degraded and not self._use_mongo:
-            raise AuthServiceUnavailableError(
-                "Primary authentication database is temporarily unavailable. Please try again."
-            )
         if self._use_mongo and self._database is not None:
             user = {
                 "_id": user_id,
@@ -387,22 +300,12 @@ class LocalAuthService:
                 self._database["users"].insert_one(user)
             except DuplicateKeyError as exc:
                 raise ValueError("This email is already registered. Please login instead.") from exc
-            except PyMongoError as exc:
-                raise AuthServiceUnavailableError(
-                    "Primary authentication database is temporarily unavailable. Please try again."
-                ) from exc
 
             try:
                 self._database["sessions"].insert_one(session)
-            except PyMongoError as exc:
-                try:
-                    self._database["users"].delete_one({"_id": user_id})
-                except PyMongoError:
-                    pass
-                raise AuthServiceUnavailableError(
-                    "Primary authentication database is temporarily unavailable. Please try again."
-                ) from exc
-            self._mirror_user_to_sqlite(user_id, norm_email, norm_name, pwd_hash, now_iso, is_active=True)
+            except PyMongoError:
+                self._database["users"].delete_one({"_id": user_id})
+                raise
         else:
             with self._connect_sqlite() as conn:
                 existing = conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone()
@@ -440,32 +343,20 @@ class LocalAuthService:
         expires_iso = (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
 
         if self._use_mongo and self._database is not None:
-            try:
-                user = self._database["users"].find_one({"email": norm_email})
-            except PyMongoError as exc:
-                raise AuthServiceUnavailableError(
-                    "Primary authentication database is temporarily unavailable. Please try again."
-                ) from exc
-            if user is None:
-                user = self._lookup_sqlite_user_and_sync_to_mongo(norm_email, password)
+            user = self._database["users"].find_one({"email": norm_email})
             if not user or not user.get("is_active"):
                 raise ValueError("Invalid email or password")
             if not self._verify_password(password, user.get("password_hash") or ""):
                 raise ValueError("Invalid email or password")
 
-            try:
-                self._database["sessions"].insert_one(
-                    {
-                        "_id": token_hash,
-                        "user_id": user["_id"],
-                        "created_at": now_iso,
-                        "expires_at": expires_iso,
-                    }
-                )
-            except PyMongoError as exc:
-                raise AuthServiceUnavailableError(
-                    "Primary authentication database is temporarily unavailable. Please try again."
-                ) from exc
+            self._database["sessions"].insert_one(
+                {
+                    "_id": token_hash,
+                    "user_id": user["_id"],
+                    "created_at": now_iso,
+                    "expires_at": expires_iso,
+                }
+            )
             return {
                 "success": True,
                 "user": {
@@ -481,13 +372,7 @@ class LocalAuthService:
                     "SELECT id, email, name, password_hash, is_active FROM users WHERE email = ?",
                     (norm_email,),
                 ).fetchone()
-                if not row:
-                    if self._mongo_degraded:
-                        raise AuthServiceUnavailableError(
-                            "Primary authentication database is temporarily unavailable. Please try again."
-                        )
-                    raise ValueError("Invalid email or password")
-                if not row["is_active"]:
+                if not row or not row["is_active"]:
                     raise ValueError("Invalid email or password")
                 if not self._verify_password(password, row["password_hash"] or ""):
                     raise ValueError("Invalid email or password")
@@ -794,16 +679,6 @@ class LocalAuthService:
             self._database["sessions"].delete_many(
                 {"user_id": reset_record["user_id"]}
             )
-            updated_user = self._database["users"].find_one({"_id": reset_record["user_id"]})
-            if updated_user:
-                self._mirror_user_to_sqlite(
-                    user_id=str(updated_user["_id"]),
-                    email=str(updated_user["email"]),
-                    name=str(updated_user.get("name") or ""),
-                    password_hash=password_hash,
-                    created_at=str(updated_user.get("created_at") or now.isoformat()),
-                    is_active=bool(updated_user.get("is_active", True)),
-                )
             return True
 
         with self._connect_sqlite() as conn:

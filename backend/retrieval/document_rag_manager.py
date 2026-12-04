@@ -191,8 +191,6 @@ class DocumentRAGManager:
         self._documents: Dict[str, UploadedDocumentRecord] = {}
         # document_id -> (chunk_ids, numpy embedding matrix)
         self._embedding_cache: Dict[str, Tuple[List[str], np.ndarray]] = {}
-        # session_id -> latest failed upload metadata (never exposed to retrieval)
-        self._failed_uploads: Dict[str, Dict[str, Any]] = {}
         self._store: DocumentMetadataStore = store or DocumentMetadataStore()
         self._index_lock = Lock()
         self._embedder = None
@@ -224,47 +222,6 @@ class DocumentRAGManager:
             from sentence_transformers import SentenceTransformer
             self._embedder = SentenceTransformer(configured_model)
         return self._embedder
-
-    def record_failed_upload(
-        self,
-        session_id: str,
-        user_id: str,
-        file_name: str,
-        error: str,
-        document_id: Optional[str] = None,
-    ) -> None:
-        if not session_id:
-            return
-        with self._index_lock:
-            self._failed_uploads[session_id] = {
-                "session_id": session_id,
-                "user_id": user_id,
-                "file_name": file_name,
-                "error": error,
-                "document_id": document_id,
-                "timestamp": time.time(),
-            }
-
-    def get_latest_failed_upload(
-        self,
-        session_id: str,
-        user_id: Optional[str] = None,
-    ) -> Optional[Dict[str, Any]]:
-        if not session_id:
-            return None
-        with self._index_lock:
-            entry = self._failed_uploads.get(session_id)
-            if not entry:
-                return None
-            if user_id and entry.get("user_id") != user_id:
-                return None
-            return dict(entry)
-
-    def clear_failed_upload(self, session_id: str) -> None:
-        if not session_id:
-            return
-        with self._index_lock:
-            self._failed_uploads.pop(session_id, None)
 
     @staticmethod
     def _is_anonymous_blocked(allow_anonymous_default: Optional[bool] = None) -> bool:
@@ -410,31 +367,14 @@ class DocumentRAGManager:
             ExtractionStatus.UNSUPPORTED_FORMAT,
             ExtractionStatus.FAILED,
         ):
-            err_msg = (
+            raise ValueError(
                 f"Document '{file_name}' extraction failed ({extracted_doc.status.value}): "
                 f"{extracted_doc.error or 'No readable content'}"
             )
-            self.record_failed_upload(
-                session_id=session_id,
-                user_id=effective_user,
-                file_name=file_name,
-                error=err_msg,
-                document_id=extracted_doc.document_id,
-            )
-            raise ValueError(err_msg)
 
         raw_text = extracted_doc.raw_text.strip()
         if not raw_text or extracted_doc.status == ExtractionStatus.EMPTY:
-            warn_hint = f" ({'; '.join(extracted_doc.warnings)})" if extracted_doc.warnings else ""
-            err_msg = f"Extracted document '{file_name}' contains no readable text{warn_hint}."
-            self.record_failed_upload(
-                session_id=session_id,
-                user_id=effective_user,
-                file_name=file_name,
-                error=err_msg,
-                document_id=extracted_doc.document_id,
-            )
-            raise ValueError(err_msg)
+            raise ValueError(f"Extracted document '{file_name}' contains no readable text.")
 
         doc_id = extracted_doc.document_id
         content_hash = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -566,7 +506,6 @@ class DocumentRAGManager:
                 self._embedding_cache[doc_id] = (chunk_ids, embedding_matrix)
                 self._documents[doc_id] = record
                 self._session_owners[session_id] = effective_user
-                self._failed_uploads.pop(session_id, None)
                 if session_id not in self._session_docs:
                     self._session_docs[session_id] = []
                 if doc_id not in self._session_docs[session_id]:
@@ -578,13 +517,6 @@ class DocumentRAGManager:
             )
             return record
         except Exception as exc:
-            self.record_failed_upload(
-                session_id=session_id,
-                user_id=effective_user,
-                file_name=file_name,
-                error=str(exc),
-                document_id=doc_id,
-            )
             try:
                 self._store.update_document_status(doc_id, ProcessingStatus.FAILED, error=str(exc))
             except Exception:
@@ -612,8 +544,7 @@ class DocumentRAGManager:
         # Save to disk as .txt so DocumentExtractor never treats plain text as a binary PDF/DOCX/XLSX.
         session_dir = UPLOAD_DOCS_DIR / session_id
         session_dir.mkdir(parents=True, exist_ok=True)
-        raw_basename = os.path.basename(file_name.replace("\\", "/")).strip() or "document"
-        safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", raw_basename)[:180] or "document"
+        safe_name = Path(file_name).name
         disk_name = safe_name if Path(safe_name).suffix.lower() in {".txt", ".md"} else f"{safe_name}.txt"
         file_path = session_dir / disk_name
         file_path.write_text(clean_text, encoding="utf-8")
