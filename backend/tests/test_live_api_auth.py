@@ -3,8 +3,10 @@ from __future__ import annotations
 import base64
 import json
 import os
+import uuid
 import mongomock
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 os.environ["UNIGURU_API_AUTH_REQUIRED"] = "false"
@@ -75,6 +77,58 @@ def test_api_signup_login_logout_flow():
     # 4. Logout
     logout_res = api.user_logout(req)
     assert logout_res["status"] == "ok"
+
+
+def test_login_rejects_incorrect_password_when_demo_mode_enabled(monkeypatch):
+    monkeypatch.setattr(api, "_DEMO_AUTH_ENABLED", True)
+    email = f"password-check-{uuid.uuid4().hex}@uniguru.test"
+    password = "Correct-Horse-Battery-42!"
+    api.user_signup({"name": "Password Check", "email": email, "password": password})
+
+    login_result = api.user_login({"email": email, "password": password})
+    assert login_result["email"] == email
+    assert login_result["token"]
+
+    with pytest.raises(HTTPException) as exc:
+        api.user_login({"email": email, "password": "Definitely-Wrong-42!"})
+
+    assert exc.value.status_code == 401
+
+    with pytest.raises(HTTPException) as exc:
+        api.user_login(
+            {"email": f"unregistered-{uuid.uuid4().hex}@uniguru.test", "password": password}
+        )
+
+    assert exc.value.status_code == 401
+
+
+def test_demo_mode_does_not_authenticate_guest_without_token(monkeypatch):
+    monkeypatch.setattr(api, "_DEMO_AUTH_ENABLED", True)
+
+    with pytest.raises(HTTPException) as exc:
+        api.user_auth_status(_request())
+
+    assert exc.value.status_code == 401
+
+
+def test_demo_mode_does_not_report_failed_registration_as_success(monkeypatch):
+    monkeypatch.setattr(api, "_DEMO_AUTH_ENABLED", True)
+
+    def failed_signup(*_args):
+        raise ValueError("Account could not be created")
+
+    monkeypatch.setattr(api.auth_service, "signup_with_email", failed_signup)
+
+    with pytest.raises(HTTPException) as exc:
+        api.user_signup(
+            {
+                "name": "Registration Failure",
+                "email": f"registration-failure-{uuid.uuid4().hex}@uniguru.test",
+                "password": "Correct-Horse-Battery-42!",
+            }
+        )
+
+    assert exc.value.status_code == 400
 
 
 def test_api_google_oauth_callback():

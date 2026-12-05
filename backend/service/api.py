@@ -546,16 +546,9 @@ def _require_user_identity(request: Request) -> Dict[str, str]:
     if _DEMO_AUTH_ENABLED and token and token in _DEMO_AUTH_TOKENS:
         return _DEMO_AUTH_TOKENS[token]
     if not token:
-        if _DEMO_AUTH_ENABLED:
-            return {"id": "demo-user", "email": "demo@uniguru.local", "name": "Demo User"}
         raise HTTPException(status_code=401, detail="Bearer token required")
     user = auth_service.verify_token(token)
     if not user:
-        if _DEMO_AUTH_ENABLED:
-            user = _DEMO_AUTH_TOKENS.get(token or "")
-            if user:
-                return user
-            return {"id": "demo-user", "email": "demo@uniguru.local", "name": "Demo User"}
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     return user
 
@@ -2444,9 +2437,6 @@ def user_login(request_body: Dict[str, Any]) -> Dict[str, Any]:
         }
     except Exception as e:
         logger.error(f"Login failed: {e}")
-        if _DEMO_AUTH_ENABLED:
-            demo_user = _issue_demo_user(email.strip().lower(), email.strip(), email.split('@')[0].title())
-            return demo_user
         raise HTTPException(status_code=401, detail=str(e))
 
 
@@ -2480,16 +2470,6 @@ def user_signup(request_body: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Signup failed: {e}")
         detail = str(e)
-        if _DEMO_AUTH_ENABLED:
-            demo_user = _issue_demo_user(email.strip().lower(), email.strip(), name.strip())
-            return {
-                "success": True,
-                "token": demo_user["token"],
-                "id": demo_user["id"],
-                "email": demo_user["email"],
-                "name": demo_user["name"],
-                "navigateUrl": "/chatpage"
-            }
         raise HTTPException(status_code=400, detail=detail)
 
 @app.post(
