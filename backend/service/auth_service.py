@@ -432,7 +432,7 @@ class LocalAuthService:
         if issuer not in ("accounts.google.com", "https://accounts.google.com"):
             raise ValueError("Invalid Google ID token issuer")
 
-        if idinfo.get("email_verified") is False:
+        if idinfo.get("email_verified") is not True:
             raise ValueError("Google account email is not verified")
 
         sub = str(idinfo.get("sub") or "").strip()

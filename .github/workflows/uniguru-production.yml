@@ -291,10 +291,14 @@ jobs:
       - name: Create production environment
         env:
           UNIGURU_ENV_FILE: ${{ secrets.UNIGURU_ENV_FILE }}
+          UNIGURU_GOOGLE_CLIENT_ID: ${{ secrets.UNIGURU_GOOGLE_CLIENT_ID }}
         run: |
           set -e
 
           printf '%s\n' "$UNIGURU_ENV_FILE" > .env.production
+          if [ -n "${UNIGURU_GOOGLE_CLIENT_ID:-}" ] && ! grep -q '^GOOGLE_CLIENT_ID=' .env.production; then
+            printf '\nGOOGLE_CLIENT_ID=%s\n' "$UNIGURU_GOOGLE_CLIENT_ID" >> .env.production
+          fi
           chmod 600 .env.production
 
           test -s .env.production
