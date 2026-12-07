@@ -119,9 +119,20 @@ def detect_followup_instruction(query: str) -> FollowupIntent:
     if not lower:
         return FollowupIntent(is_followup=False, kind="none", instruction=clean)
 
-    # Guard: long standalone multi-clause questions about a new topic should not be
-    # hijacked unless they explicitly start with a refinement command.
+    # Guard: long standalone multi-clause questions or explicit math/solve requests
+    # should not be hijacked as follow-ups.
     if re.search(r"\bnot\s+(?:present\s+)?in\s+(?:the\s+)?(?:kb|knowledge\s+base)\b", lower):
+        return FollowupIntent(is_followup=False, kind="none", instruction=clean)
+    if re.search(r"=\s*[-+*/0-9a-zA-Z(]", lower) or re.match(r"^(?:solve|calculate|compute|evaluate)\b", lower):
+        return FollowupIntent(is_followup=False, kind="none", instruction=clean)
+    if (
+        re.match(r"^(?:explain|describe|compare|define|summarize|what\s+is|what\s+are)\b", lower)
+        and not re.match(
+            r"^(?:explain|describe|summarize)\s+(?:that|this|it|more|again|further|better|simply|in\s+detail|step\s+by\s+step)\b",
+            lower,
+        )
+        and len(lower.split()) >= 5
+    ):
         return FollowupIntent(is_followup=False, kind="none", instruction=clean)
 
     for kind, patterns in _FOLLOWUP_RULES:

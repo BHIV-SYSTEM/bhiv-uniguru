@@ -2180,6 +2180,7 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         router_response = conversation_router.route_query(
             query=adapted.normalized_query,
             context={
+                "request_id": trace_id,
                 "caller": user_id,
                 "user_id": user_id,
                 "session_id": chat_id,
@@ -2209,6 +2210,8 @@ def chat_new(request_body: Dict[str, Any], raw_request: Request) -> Dict[str, An
         "verification_status": router_response.get("verification_status"),
         "claim_status": router_response.get("claim_status"),
         "source_type": router_response.get("source_type") or ("uploaded_document" if has_session_docs else "unknown"),
+        "fallback_used": router_response.get("fallback_used"),
+        "fallback_reason": router_response.get("fallback_reason"),
         "verified": router_response.get("verified"),
         "retrieved_evidence": router_response.get("retrieved_evidence"),
         "retrieval_performed": router_response.get("retrieval_performed"),
