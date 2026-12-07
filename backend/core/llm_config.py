@@ -58,14 +58,24 @@ def _is_gateway_url(url: str) -> bool:
     return "uniguru-inference-gateway" in host or parsed.port == 8001
 
 
-def resolve_llm_api_key(explicit_api_key: Optional[str] = None) -> str:
-    """Resolve API key with precedence: explicit > UNIGURU_LLM_API_KEY > INFERENCE_GATEWAY_API_KEY > ''."""
-    return (
-        (explicit_api_key or "").strip()
-        or os.getenv("UNIGURU_LLM_API_KEY", "").strip()
-        or os.getenv("INFERENCE_GATEWAY_API_KEY", "").strip()
-        or ""
-    )
+def resolve_llm_api_key(
+    explicit_api_key: Optional[str] = None,
+    *,
+    using_gateway: bool = False,
+) -> str:
+    """
+    Resolve API key safely.
+    - When targeting the inference gateway: INFERENCE_GATEWAY_API_KEY > UNIGURU_LLM_API_KEY > ''.
+    - For legacy non-gateway endpoints: UNIGURU_LLM_API_KEY > INFERENCE_GATEWAY_API_KEY > ''.
+    """
+    explicit = (explicit_api_key or "").strip()
+    if explicit:
+        return explicit
+    gateway_key = os.getenv("INFERENCE_GATEWAY_API_KEY", "").strip()
+    legacy_key = os.getenv("UNIGURU_LLM_API_KEY", "").strip()
+    if using_gateway:
+        return gateway_key or legacy_key or ""
+    return legacy_key or gateway_key or ""
 
 
 def resolve_llm_endpoint_config(
@@ -86,7 +96,6 @@ def resolve_llm_endpoint_config(
     In local development (no gateway key and non-production env), explicit
     localhost Ollama URLs continue to work as configured.
     """
-    api_key = resolve_llm_api_key(explicit_api_key)
     gateway_key_present = bool(os.getenv("INFERENCE_GATEWAY_API_KEY", "").strip())
     is_production = os.getenv("UNIGURU_ENVIRONMENT", "").strip().lower() == "production"
     prefer_gateway = gateway_key_present or is_production
@@ -116,6 +125,7 @@ def resolve_llm_endpoint_config(
     raw_model = (explicit_model or "").strip() or os.getenv("UNIGURU_LLM_MODEL", "").strip()
     obsolete_model_overridden = False
     using_gateway = _is_gateway_url(resolved_url)
+    api_key = resolve_llm_api_key(explicit_api_key, using_gateway=using_gateway)
     if (prefer_gateway or using_gateway) and (not raw_model or raw_model.lower() in _OBSOLETE_MODELS):
         if raw_model:
             logger.warning(

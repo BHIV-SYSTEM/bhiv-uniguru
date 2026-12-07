@@ -359,12 +359,18 @@ class ConversationRouter:
     def llm_status(self) -> Dict[str, Any]:
         configured = bool(self._llm_url)
         internal_demo = self._llm_url.startswith("internal://")
+        using_gateway = bool(self._using_gateway)
+        missing_creds = bool(self._missing_gateway_credentials)
+        config_ready = configured and not missing_creds
         return {
             "configured": configured,
             "endpoint": self._llm_url or None,
             "model": self._llm_model or None,
             "internal_demo_mode": internal_demo,
-            "available": True,  # safety fallback is always available
+            "using_gateway": using_gateway,
+            "missing_gateway_credentials": missing_creds,
+            "config_ready": config_ready,
+            "available": config_ready,
         }
 
     def route_query(self, query: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -808,6 +814,22 @@ class ConversationRouter:
         except Exception:
             return ""
 
+    @staticmethod
+    def _classify_http_failure(status_code: Optional[int]) -> tuple[str, str]:
+        if status_code == 401:
+            return "authentication_failure", "http_401"
+        if status_code == 403:
+            return "authorization_failure", "http_403"
+        if status_code == 429:
+            return "rate_or_queue_limit", "http_429"
+        if status_code == 503:
+            return "service_unavailable", "http_503"
+        if status_code == 504:
+            return "generation_timeout", "http_504"
+        if status_code:
+            return f"http_error_{status_code}", f"http_{status_code}"
+        return "http_error", "http_error"
+
     def _request_llm(
         self,
         query: str,
@@ -952,6 +974,7 @@ class ConversationRouter:
         last_exc_cat: Optional[str] = None
         last_timeout_cat: Optional[str] = None
         last_reason_code = "request_error"
+        last_failure_category = "request_error"
         data: Optional[Dict[str, Any]] = None
 
         for attempt in range(1, max_attempts + 1):
@@ -959,6 +982,7 @@ class ConversationRouter:
             if remaining <= 0.25:
                 last_timeout_cat = "overall_deadline"
                 last_reason_code = "read_timeout"
+                last_failure_category = "read_timeout"
                 break
             attempts_made = attempt
             read_t = min(float(self._llm_timeout), remaining)
@@ -974,7 +998,7 @@ class ConversationRouter:
                 last_status = response.status_code
                 if response.status_code in (429, 502, 503, 504):
                     last_exc_cat = f"HTTP_{response.status_code}"
-                    last_reason_code = f"http_{response.status_code}"
+                    last_failure_category, last_reason_code = self._classify_http_failure(response.status_code)
                     if response.status_code == 504:
                         last_timeout_cat = "gateway_timeout"
                     if attempt < max_attempts and (deadline - time.monotonic()) > 0.5:
@@ -990,53 +1014,72 @@ class ConversationRouter:
                         continue
                     response.raise_for_status()
                 response.raise_for_status()
-                data = response.json()
+                try:
+                    parsed_data = response.json()
+                except Exception as exc:
+                    last_exc_cat = type(exc).__name__
+                    last_reason_code = "malformed_response"
+                    last_failure_category = "malformed_response"
+                    break
+                if not isinstance(parsed_data, dict):
+                    last_exc_cat = f"InvalidPayload:{type(parsed_data).__name__}"
+                    last_reason_code = "malformed_response"
+                    last_failure_category = "malformed_response"
+                    break
+                data = parsed_data
                 break
             except requests.exceptions.ConnectTimeout as exc:
                 last_exc_cat = type(exc).__name__
                 last_timeout_cat = "connect_timeout"
                 last_reason_code = "connect_timeout"
+                last_failure_category = "connect_timeout"
                 break
             except requests.exceptions.ReadTimeout as exc:
                 last_exc_cat = type(exc).__name__
                 last_timeout_cat = "read_timeout"
                 last_reason_code = "read_timeout"
+                last_failure_category = "read_timeout"
                 break
             except requests.exceptions.ConnectionError as exc:
                 last_exc_cat = type(exc).__name__
                 last_reason_code = "connection_error"
+                last_failure_category = "connection_failure"
                 break
             except requests.exceptions.HTTPError as exc:
                 last_exc_cat = type(exc).__name__
                 status_code = getattr(getattr(exc, "response", None), "status_code", last_status)
                 last_status = status_code
-                last_reason_code = f"http_{status_code}" if status_code else "http_error"
+                last_failure_category, last_reason_code = self._classify_http_failure(status_code)
                 break
             except Exception as exc:
                 last_exc_cat = type(exc).__name__
                 last_reason_code = "request_error"
+                last_failure_category = "request_error"
                 break
 
         if data is None:
             _LOGGER.warning(
-                "ROUTE_LLM request failed request_id=%s host=%s status=%s error_type=%s timeout_category=%s attempts=%d",
+                "ROUTE_LLM request failed request_id=%s host=%s status=%s failure_category=%s error_type=%s timeout_category=%s attempts=%d",
                 request_id,
                 gateway_host,
                 last_status,
+                last_failure_category,
                 last_exc_cat,
                 last_timeout_cat,
                 attempts_made,
             )
-            return _fallback_result(
+            res = _fallback_result(
                 reason_code=last_reason_code,
                 reason="ROUTE_LLM request to configured endpoint failed.",
-                governance_reason=f"LLM route returned an integration failure ({last_exc_cat or last_reason_code}).",
+                governance_reason=f"LLM route returned an integration failure ({last_failure_category}).",
                 qwen_called=attempts_made > 0,
                 attempts=attempts_made,
                 http_status=last_status,
                 exception_category=last_exc_cat,
                 timeout_category=last_timeout_cat,
             )
+            res["observability"]["failure_category"] = last_failure_category
+            return res
 
         answer = str(
             data.get("answer")

@@ -1272,6 +1272,9 @@ def health() -> Dict[str, Any]:
             "router_active": True,
             "kb_loaded": kb["loaded"],
             "llm_available": llm.get("available", False),
+            "llm_config_ready": llm.get("config_ready", False),
+            "using_gateway": llm.get("using_gateway", False),
+            "missing_gateway_credentials": llm.get("missing_gateway_credentials", False),
         },
         "auth": {
             "required": _API_AUTH_REQUIRED,
