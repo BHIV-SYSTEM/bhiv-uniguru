@@ -282,7 +282,13 @@ class LocalAuthService:
 
         return False
 
-    def signup_with_email(self, email: str, password: str, name: str) -> Dict[str, Any]:
+    def signup_with_email(
+        self,
+        email: str,
+        password: str,
+        name: str,
+        issue_session: bool = True,
+    ) -> Dict[str, Any]:
         """Sign up a new user with email and password."""
         norm_email = email.strip().lower()
         norm_name = name.strip() or norm_email.split("@")[0].title()
@@ -293,10 +299,14 @@ class LocalAuthService:
 
         now_dt = datetime.now(timezone.utc)
         now_iso = now_dt.isoformat()
-        expires_iso = (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
         user_id = str(uuid.uuid4())
-        token = secrets.token_hex(32)
-        token_hash = _hash_session_token(token)
+        token = secrets.token_hex(32) if issue_session else None
+        token_hash = _hash_session_token(token) if token else None
+        expires_iso = (
+            (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
+            if issue_session
+            else None
+        )
         pwd_hash = self._hash_password(password)
 
         self._ensure_ready()
@@ -309,17 +319,24 @@ class LocalAuthService:
                 "created_at": now_iso,
                 "is_active": True,
             }
-            session = {"_id": token_hash, "user_id": user_id, "created_at": now_iso, "expires_at": expires_iso}
             try:
                 self._database["users"].insert_one(user)
             except DuplicateKeyError as exc:
                 raise ValueError("This email is already registered. Please login instead.") from exc
 
-            try:
-                self._database["sessions"].insert_one(session)
-            except PyMongoError:
-                self._database["users"].delete_one({"_id": user_id})
-                raise
+            if issue_session:
+                try:
+                    self._database["sessions"].insert_one(
+                        {
+                            "_id": token_hash,
+                            "user_id": user_id,
+                            "created_at": now_iso,
+                            "expires_at": expires_iso,
+                        }
+                    )
+                except PyMongoError:
+                    self._database["users"].delete_one({"_id": user_id})
+                    raise
         else:
             with self._connect_sqlite() as conn:
                 existing = conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone()
@@ -329,10 +346,11 @@ class LocalAuthService:
                     "INSERT INTO users (id, email, name, password_hash, created_at, is_active) VALUES (?, ?, ?, ?, ?, 1)",
                     (user_id, norm_email, norm_name, pwd_hash, now_iso),
                 )
-                conn.execute(
-                    "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-                    (token_hash, user_id, now_iso, expires_iso),
-                )
+                if issue_session:
+                    conn.execute(
+                        "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                        (token_hash, user_id, now_iso, expires_iso),
+                    )
                 conn.commit()
 
         return {
@@ -350,12 +368,6 @@ class LocalAuthService:
             raise ValueError("Email and password are required")
 
         self._ensure_ready()
-        token = secrets.token_hex(32)
-        token_hash = _hash_session_token(token)
-        now_dt = datetime.now(timezone.utc)
-        now_iso = now_dt.isoformat()
-        expires_iso = (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
-
         if self._use_mongo and self._database is not None:
             user = self._database["users"].find_one({"email": norm_email})
             if not user or not user.get("is_active"):
@@ -363,22 +375,10 @@ class LocalAuthService:
             if not self._verify_password(password, user.get("password_hash") or ""):
                 raise ValueError("Invalid email or password")
 
-            self._database["sessions"].insert_one(
-                {
-                    "_id": token_hash,
-                    "user_id": user["_id"],
-                    "created_at": now_iso,
-                    "expires_at": expires_iso,
-                }
-            )
-            return {
-                "success": True,
-                "user": {
-                    "id": user["_id"],
-                    "email": norm_email,
-                    "name": user.get("name") or norm_email.split("@")[0].title(),
-                },
-                "token": token,
+            identity = {
+                "id": user["_id"],
+                "email": norm_email,
+                "name": user.get("name") or norm_email.split("@")[0].title(),
             }
         else:
             with self._connect_sqlite() as conn:
@@ -391,28 +391,109 @@ class LocalAuthService:
                 if not self._verify_password(password, row["password_hash"] or ""):
                     raise ValueError("Invalid email or password")
 
-                conn.execute("DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at <= ?", (now_iso,))
-                conn.execute(
-                    "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-                    (token_hash, row["id"], now_iso, expires_iso),
-                )
-                conn.commit()
-                return {
-                    "success": True,
-                    "user": {
-                        "id": row["id"],
-                        "email": norm_email,
-                        "name": row["name"] or norm_email.split("@")[0].title(),
-                    },
-                    "token": token,
+                identity = {
+                    "id": row["id"],
+                    "email": norm_email,
+                    "name": row["name"] or norm_email.split("@")[0].title(),
                 }
 
-    def verify_google_token(
+        return self.create_session_for_user(identity)
+
+    def verify_email_password(self, email: str, password: str) -> Dict[str, Any]:
+        """Verify credentials without creating an authenticated session."""
+        norm_email = email.strip().lower()
+        if not norm_email or not password:
+            raise ValueError("Email and password are required")
+
+        self._ensure_ready()
+        if self._use_mongo and self._database is not None:
+            user = self._database["users"].find_one({"email": norm_email})
+            if not user or not user.get("is_active"):
+                raise ValueError("Invalid email or password")
+            if not self._verify_password(password, user.get("password_hash") or ""):
+                raise ValueError("Invalid email or password")
+            return {
+                "id": user["_id"],
+                "email": norm_email,
+                "name": user.get("name") or norm_email.split("@")[0].title(),
+            }
+
+        with self._connect_sqlite() as conn:
+            row = conn.execute(
+                "SELECT id, email, name, password_hash, is_active FROM users WHERE email = ?",
+                (norm_email,),
+            ).fetchone()
+            if not row or not row["is_active"]:
+                raise ValueError("Invalid email or password")
+            if not self._verify_password(password, row["password_hash"] or ""):
+                raise ValueError("Invalid email or password")
+            return {
+                "id": row["id"],
+                "email": norm_email,
+                "name": row["name"] or norm_email.split("@")[0].title(),
+            }
+
+    def create_session_for_user(self, identity: Dict[str, Any]) -> Dict[str, Any]:
+        """Create a session for a verified, active user identity."""
+        user_id = identity.get("id")
+        if not user_id:
+            raise ValueError("User identity is invalid")
+
+        self._ensure_ready()
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        expires_iso = (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
+        token = secrets.token_hex(32)
+        token_hash = _hash_session_token(token)
+
+        if self._use_mongo and self._database is not None:
+            user = self._database["users"].find_one({"_id": user_id})
+            if not user or not user.get("is_active"):
+                raise ValueError("User is unavailable")
+            self._database["sessions"].insert_one(
+                {
+                    "_id": token_hash,
+                    "user_id": user_id,
+                    "created_at": now_iso,
+                    "expires_at": expires_iso,
+                }
+            )
+            user_info = {
+                "id": user["_id"],
+                "email": user.get("email") or identity.get("email"),
+                "name": user.get("name") or identity.get("name"),
+            }
+        else:
+            with self._connect_sqlite() as conn:
+                row = conn.execute(
+                    "SELECT id, email, name, is_active FROM users WHERE id = ?",
+                    (user_id,),
+                ).fetchone()
+                if not row or not row["is_active"]:
+                    raise ValueError("User is unavailable")
+                conn.execute(
+                    "DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at <= ?",
+                    (now_iso,),
+                )
+                conn.execute(
+                    "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                    (token_hash, user_id, now_iso, expires_iso),
+                )
+                conn.commit()
+                user_info = {
+                    "id": row["id"],
+                    "email": row["email"],
+                    "name": row["name"],
+                }
+
+        return {"success": True, "user": user_info, "token": token}
+
+    def verify_google_identity(
         self,
         google_token: str,
         client_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Cryptographically verify a Google ID token and issue a local session token."""
+        """Cryptographically verify a Google ID token without creating a local session."""
         if not google_token or not isinstance(google_token, str) or not google_token.strip():
             raise ValueError("Google token is required")
 
@@ -456,12 +537,20 @@ class LocalAuthService:
 
         name = str(idinfo.get("name") or idinfo.get("given_name") or email.split("@")[0].title()).strip()
 
+        return {"google_sub": sub, "email": email, "name": name}
+
+    def login_with_google_identity(self, identity: Dict[str, Any]) -> Dict[str, Any]:
+        """Create or find a Google user and issue a local session."""
+        sub = str(identity.get("google_sub") or "").strip()
+        email = str(identity.get("email") or "").strip().lower()
+        name = str(identity.get("name") or "").strip()
+        if not sub or not email or "@" not in email:
+            raise ValueError("Google identity is invalid")
+
         self._ensure_ready()
         token = secrets.token_hex(32)
-        token_hash = _hash_session_token(token)
         now_dt = datetime.now(timezone.utc)
         now_iso = now_dt.isoformat()
-        expires_iso = (now_dt + timedelta(seconds=_session_ttl_seconds())).isoformat()
 
         if self._use_mongo and self._database is not None:
             user = self._database["users"].find_one({"email": email})
@@ -486,22 +575,10 @@ class LocalAuthService:
                 user_id = user["_id"]
                 name = user.get("name") or name
 
-            self._database["sessions"].insert_one(
-                {
-                    "_id": token_hash,
-                    "user_id": user_id,
-                    "created_at": now_iso,
-                    "expires_at": expires_iso,
-                }
-            )
-            return {
-                "success": True,
-                "user": {
-                    "id": user_id,
-                    "email": email,
-                    "name": user.get("name") or name,
-                },
-                "token": token,
+            identity_for_session = {
+                "id": user_id,
+                "email": email,
+                "name": user.get("name") or name,
             }
         else:
             with self._connect_sqlite() as conn:
@@ -516,20 +593,23 @@ class LocalAuthService:
                         "INSERT INTO users (id, email, name, password_hash, created_at, is_active) VALUES (?, ?, ?, NULL, ?, 1)",
                         (user_id, email, user_name, now_iso),
                     )
-                conn.execute(
-                    "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-                    (token_hash, user_id, now_iso, expires_iso),
-                )
                 conn.commit()
-                return {
-                    "success": True,
-                    "user": {
-                        "id": user_id,
-                        "email": email,
-                        "name": user_name,
-                    },
-                    "token": token,
+                identity_for_session = {
+                    "id": user_id,
+                    "email": email,
+                    "name": user_name,
                 }
+
+        return self.create_session_for_user(identity_for_session)
+
+    def verify_google_token(
+        self,
+        google_token: str,
+        client_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Verify a Google ID token and issue a local session token."""
+        identity = self.verify_google_identity(google_token, client_id)
+        return self.login_with_google_identity(identity)
 
     def verify_token(self, token: str) -> Optional[Dict[str, Any]]:
         """Verify an authentication bearer token (hashed + expiration enforced) and return user identity."""
