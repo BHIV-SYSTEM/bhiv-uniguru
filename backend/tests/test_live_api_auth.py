@@ -21,11 +21,6 @@ from service.auth_service import LocalAuthService
 def mongo_auth_service(monkeypatch):
     database = mongomock.MongoClient()[f"test_api_auth_{uuid.uuid4().hex}"]
     monkeypatch.setattr(api, "auth_service", LocalAuthService(database=database))
-    monkeypatch.setenv("UNIGURU_TEMP_ACCESS_CODE_ENABLED", "false")
-    monkeypatch.delenv("UNIGURU_TEMP_ACCESS_CODE", raising=False)
-    with api._TEMP_ACCESS_CHALLENGES_LOCK:
-        api._TEMP_ACCESS_CHALLENGES.clear()
-        api._TEMP_ACCESS_FAILURES.clear()
 
 
 def _request(token: str | None = None) -> Request:
@@ -84,117 +79,6 @@ def test_api_signup_login_logout_flow():
     # 4. Logout
     logout_res = api.user_logout(req)
     assert logout_res["status"] == "ok"
-
-
-def test_temporary_access_code_gates_signup_and_email_login(monkeypatch):
-    monkeypatch.setenv("UNIGURU_TEMP_ACCESS_CODE_ENABLED", "true")
-    monkeypatch.setenv("UNIGURU_TEMP_ACCESS_CODE", "test-only-code")
-    email = f"gated-{uuid.uuid4().hex}@uniguru.test"
-    password = "Strong-Password-123!"
-
-    api.auth_service._ensure_ready()
-    existing_session_count = api.auth_service._database["sessions"].count_documents({})
-    signup = api.user_signup({"name": "Gated User", "email": email, "password": password})
-    assert signup["success"] is True
-    assert signup["token"] is None
-    assert api.auth_service._database["sessions"].count_documents({}) == existing_session_count
-
-    pending = api.user_login({"email": email, "password": password})
-    assert pending["requiresAccessCode"] is True
-    assert "token" not in pending
-    assert "test-only-code" not in repr(pending)
-    assert api.auth_service._database["sessions"].count_documents({}) == existing_session_count
-
-    with pytest.raises(HTTPException) as exc:
-        api.user_access_code({"challenge": pending["challenge"], "code": "wrong"})
-    assert exc.value.status_code == 401
-    assert exc.value.detail == "Unable to verify access code."
-    assert "test-only-code" not in exc.value.detail
-    assert api.auth_service._database["sessions"].count_documents({}) == existing_session_count
-
-    authenticated = api.user_access_code(
-        {"challenge": pending["challenge"], "code": "test-only-code"}
-    )
-    assert authenticated["token"]
-    assert "test-only-code" not in repr(authenticated)
-    assert api.auth_service.verify_token(authenticated["token"]) is not None
-    assert api.auth_service._database["sessions"].count_documents({}) == existing_session_count + 1
-
-    with pytest.raises(HTTPException) as exc:
-        api.user_access_code(
-            {"challenge": pending["challenge"], "code": "test-only-code"}
-        )
-    assert exc.value.status_code == 401
-
-
-def test_temporary_access_code_gates_google_login(monkeypatch):
-    monkeypatch.setenv("UNIGURU_TEMP_ACCESS_CODE_ENABLED", "true")
-    monkeypatch.setenv("UNIGURU_TEMP_ACCESS_CODE", "google-test-code")
-    identity = {
-        "google_sub": "google-subject",
-        "email": f"google-{uuid.uuid4().hex}@uniguru.test",
-        "name": "Google Test",
-    }
-    session_issued = []
-
-    monkeypatch.setattr(
-        api.auth_service,
-        "verify_google_identity",
-        lambda _token: identity,
-    )
-    monkeypatch.setattr(
-        api.auth_service,
-        "login_with_google_identity",
-        lambda verified_identity: (
-            session_issued.append(verified_identity)
-            or {
-                "token": "issued-after-code",
-                "user": {
-                    "id": "google-user-id",
-                    "email": identity["email"],
-                    "name": identity["name"],
-                },
-            }
-        ),
-    )
-
-    pending = api.google_oauth_callback({"token": "google-id-token"})
-    assert pending["requiresAccessCode"] is True
-    assert "token" not in pending
-    assert not session_issued
-
-    with pytest.raises(HTTPException):
-        api.user_access_code({"challenge": pending["challenge"], "code": "incorrect"})
-    assert not session_issued
-
-    authenticated = api.user_access_code(
-        {"challenge": pending["challenge"], "code": "google-test-code"}
-    )
-    assert authenticated["token"] == "issued-after-code"
-    assert session_issued == [identity]
-    assert "google-test-code" not in repr(authenticated)
-
-
-def test_temporary_access_code_limits_failures_across_challenges(monkeypatch):
-    monkeypatch.setenv("UNIGURU_TEMP_ACCESS_CODE_ENABLED", "true")
-    monkeypatch.setenv("UNIGURU_TEMP_ACCESS_CODE", "limited-test-code")
-    email = f"limited-{uuid.uuid4().hex}@uniguru.test"
-    password = "Strong-Password-123!"
-    api.auth_service.signup_with_email(email, password, "Limited User", issue_session=False)
-
-    for _ in range(api._TEMP_ACCESS_CHALLENGE_MAX_ATTEMPTS):
-        pending = api.user_login({"email": email, "password": password})
-        with pytest.raises(HTTPException) as exc:
-            api.user_access_code({"challenge": pending["challenge"], "code": "incorrect"})
-        assert exc.value.status_code == 401
-
-    pending = api.user_login({"email": email, "password": password})
-    with pytest.raises(HTTPException) as exc:
-        api.user_access_code(
-            {"challenge": pending["challenge"], "code": "limited-test-code"}
-        )
-    assert exc.value.status_code == 401
-    assert exc.value.detail == "Unable to verify access code."
 
 
 def test_login_rejects_incorrect_password_when_demo_mode_enabled(monkeypatch):
@@ -304,13 +188,6 @@ def test_forgot_password_is_generic_and_stores_only_hashed_token(monkeypatch):
     assert api._rate_limit_rule_for_path("/user/forgot-password") == (
         "password_reset",
         api._PASSWORD_RESET_RATE_LIMIT_MAX_REQUESTS,
-    )
-
-
-def test_access_code_endpoint_has_tight_rate_limit():
-    assert api._rate_limit_rule_for_path("/user/access-code") == (
-        "access_code",
-        api._ACCESS_CODE_RATE_LIMIT_MAX_REQUESTS,
     )
 
 

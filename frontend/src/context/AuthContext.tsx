@@ -14,7 +14,6 @@ import {
   fetchUserGurus,
   googleOAuthCallback,
   deleteGuru,
-  verifyTemporaryAccessCode,
 } from "../helpers/api-communicator.tsx";
 import { NavigateFunction } from "react-router-dom";
 
@@ -54,26 +53,19 @@ type Guru = {
   userid: string;
 };
 
-type AuthFlowResult = {
-  navigateUrl?: string;
-  requiresAccessCode?: boolean;
-  challenge?: string;
-};
-
 type UserAuth = {
   isLoggedIn: boolean;
   user: User | null;
   selectedGuru: Guru | null;
   isAuthLoading: boolean;
-  login: (email: string, password: string) => Promise<AuthFlowResult>;
+  login: (email: string, password: string) => Promise<{ navigateUrl?: string }>;
   signup: (
     name: string,
     email: string,
     password: string
   ) => Promise<{ navigateUrl?: string }>;
   logout: (navigate: NavigateFunction) => Promise<void>; // Accepts navigate as a parameter
-  googleLogin: (token: string) => Promise<AuthFlowResult>;
-  verifyAccessCode: (challenge: string, code: string) => Promise<{ navigateUrl?: string }>;
+  googleLogin: (token: string) => Promise<{ navigateUrl?: string }>;
   setSelectedGuru: (guru: Guru | null) => void;
   addGuru: (guru: Guru) => void;
   removeGuru: (guruId: string) => void;
@@ -134,16 +126,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const login = async (
     email: string,
     password: string
-  ): Promise<AuthFlowResult> => {
+  ): Promise<{ navigateUrl?: string }> => {
     try {
       const data = await loginUser(email, password);
-      if (data?.requiresAccessCode) {
-        if (typeof data.challenge !== "string" || !data.challenge) {
-          throw new Error("Login could not be completed. Please try again.");
-        }
-        return { requiresAccessCode: true, challenge: data.challenge };
-      }
-      if (data?.token) {
+      if (data) {
         setUser({ id: data.id, email: data.email, name: data.name });
         setIsLoggedIn(true);
         localStorage.setItem("token", data.token);
@@ -157,7 +143,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
         return { navigateUrl: data.navigateUrl || "/default-url" };
       }
-      throw new Error("Login could not be completed. Please try again.");
+      return {};
     } catch (error) {
       console.error("Error during login:", error);
       const message = error instanceof Error ? error.message : "Login failed. Please try again.";
@@ -197,21 +183,14 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const googleLogin = async (
     token: string
-  ): Promise<AuthFlowResult> => {
+  ): Promise<{ navigateUrl?: string }> => {
     try {
       const data = await googleOAuthCallback(token);
-      if (data?.requiresAccessCode) {
-        if (typeof data.challenge !== "string" || !data.challenge) {
-          throw new Error("Google login could not be completed. Please try again.");
-        }
-        return { requiresAccessCode: true, challenge: data.challenge };
-      }
-      if (data?.token) {
-        const authenticatedUser = data.user || data;
+      if (data) {
         setUser({
-          id: authenticatedUser.id,
-          email: authenticatedUser.email,
-          name: authenticatedUser.name,
+          id: data.user.id,
+          email: data.user.email,
+          name: data.user.name,
         });
         setIsLoggedIn(true);
         localStorage.setItem("token", data.token);
@@ -231,37 +210,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
         return { navigateUrl: data.navigateUrl };
       }
-      throw new Error("Google login could not be completed. Please try again.");
+      return {};
     } catch (error) {
       console.error("Error during Google login:", error);
       const message = error instanceof Error ? error.message : "Google login failed. Please try again.";
       throw new Error(message);
     }
   };
-
-  const verifyAccessCode = async (
-    challenge: string,
-    code: string
-  ): Promise<{ navigateUrl?: string }> => {
-    try {
-      const data = await verifyTemporaryAccessCode(challenge, code);
-      setUser({ id: data.id, email: data.email, name: data.name });
-      setIsLoggedIn(true);
-      const userGurus = (await fetchUserGurus()) || [];
-      setGurus(userGurus);
-
-      const guruFromParams = guruName && userGurus
-        ? userGurus.find((guru: { name: string }) => guru.name === guruName)
-        : userGurus[0];
-      setSelectedGuru(guruFromParams || null);
-
-      return { navigateUrl: data.navigateUrl };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Unable to verify access code. Please try again.";
-      throw new Error(message);
-    }
-  };
-
 
   const logout = async (navigate: NavigateFunction) => {
     try {
@@ -316,7 +271,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         logout,
         signup,
         googleLogin,
-        verifyAccessCode,
         gurus,
       }}
     >

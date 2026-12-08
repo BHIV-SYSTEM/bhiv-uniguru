@@ -128,20 +128,6 @@ export const loginUser = async (email: string, password: string, googleToken?: s
   }
 };
 
-export const verifyTemporaryAccessCode = async (challenge: string, code: string) => {
-  try {
-    const response = await axios.post("/user/access-code", { challenge, code });
-    if (!response.data?.token) {
-      throw new Error("Unable to verify access code.");
-    }
-    localStorage.setItem("token", response.data.token);
-    return response.data;
-  } catch {
-    throw new Error("Unable to verify access code. Please try again.");
-  }
-};
-
-
 export const signupUser = async (
   name: string,
   email: string,

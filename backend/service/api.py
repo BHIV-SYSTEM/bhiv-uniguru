@@ -681,20 +681,11 @@ def _status_group(code: int) -> str:
 
 
 _AUTH_RATE_LIMIT_MAX_REQUESTS = int(os.getenv("UNIGURU_AUTH_RATE_LIMIT_MAX_REQUESTS", "10"))
-_ACCESS_CODE_RATE_LIMIT_MAX_REQUESTS = max(
-    1, int(os.getenv("UNIGURU_ACCESS_CODE_RATE_LIMIT_MAX_REQUESTS", "5"))
-)
 _PASSWORD_RESET_RATE_LIMIT_MAX_REQUESTS = max(
     1, int(os.getenv("UNIGURU_PASSWORD_RESET_RATE_LIMIT_MAX_REQUESTS", "5"))
 )
 _UPLOAD_RATE_LIMIT_MAX_REQUESTS = int(os.getenv("UNIGURU_UPLOAD_RATE_LIMIT_MAX_REQUESTS", "20"))
 _TRUST_PROXY_HEADERS = os.getenv("UNIGURU_TRUST_PROXY_HEADERS", "false").strip().lower() in {"1", "true", "yes", "on"}
-_TEMP_ACCESS_CHALLENGES: Dict[str, Dict[str, Any]] = {}
-_TEMP_ACCESS_CHALLENGES_LOCK = threading.Lock()
-_TEMP_ACCESS_CHALLENGE_TTL_SECONDS = 300
-_TEMP_ACCESS_CHALLENGE_MAX_ATTEMPTS = 5
-_TEMP_ACCESS_FAILURES: Dict[str, deque[float]] = {}
-_TEMP_ACCESS_FAILURE_WINDOW_SECONDS = 15 * 60
 
 
 def _resolve_client_ip(request: Request) -> str:
@@ -712,8 +703,6 @@ def _rate_limit_rule_for_path(path: str) -> Optional[tuple[str, int]]:
     p = path.rstrip("/") or "/"
     if p == "/user/forgot-password":
         return ("password_reset", _PASSWORD_RESET_RATE_LIMIT_MAX_REQUESTS)
-    if p == "/user/access-code":
-        return ("access_code", _ACCESS_CODE_RATE_LIMIT_MAX_REQUESTS)
     if p in {
         "/user/login",
         "/user/signup",
@@ -2496,88 +2485,6 @@ def _send_password_reset_email(email: str, token: str) -> None:
 # USER AUTH ENDPOINTS (Demo mode stubs for frontend compatibility)
 # ============================================================================
 
-
-def _temporary_access_code_enabled() -> bool:
-    return os.getenv("UNIGURU_TEMP_ACCESS_CODE_ENABLED", "false").strip().lower() in {
-        "1", "true", "yes", "on"
-    }
-
-
-def _start_temporary_access_challenge(
-    provider: str,
-    identity: Dict[str, Any],
-) -> Dict[str, Any]:
-    if not os.getenv("UNIGURU_TEMP_ACCESS_CODE", "").strip():
-        logger.error("Temporary access-code restriction is enabled but is not configured.")
-        raise HTTPException(status_code=503, detail="Authentication is temporarily unavailable.")
-
-    now = time.time()
-    challenge = secrets.token_urlsafe(32)
-    with _TEMP_ACCESS_CHALLENGES_LOCK:
-        expired_challenges = [
-            key
-            for key, value in _TEMP_ACCESS_CHALLENGES.items()
-            if value["expires_at"] <= now
-        ]
-        for key in expired_challenges:
-            _TEMP_ACCESS_CHALLENGES.pop(key, None)
-        failure_floor = now - _TEMP_ACCESS_FAILURE_WINDOW_SECONDS
-        for key, failures in list(_TEMP_ACCESS_FAILURES.items()):
-            while failures and failures[0] < failure_floor:
-                failures.popleft()
-            if not failures:
-                _TEMP_ACCESS_FAILURES.pop(key, None)
-        _TEMP_ACCESS_CHALLENGES[challenge] = {
-            "provider": provider,
-            "identity": identity,
-            "expires_at": now + _TEMP_ACCESS_CHALLENGE_TTL_SECONDS,
-            "attempts": 0,
-        }
-
-    return {"requiresAccessCode": True, "challenge": challenge}
-
-
-def _consume_temporary_access_challenge(
-    challenge: str,
-    access_code: str,
-) -> Optional[Dict[str, Any]]:
-    configured_code = os.getenv("UNIGURU_TEMP_ACCESS_CODE", "").strip()
-    if not configured_code:
-        return None
-
-    now = time.time()
-    with _TEMP_ACCESS_CHALLENGES_LOCK:
-        record = _TEMP_ACCESS_CHALLENGES.get(challenge)
-        if not record or record["expires_at"] <= now:
-            _TEMP_ACCESS_CHALLENGES.pop(challenge, None)
-            return None
-
-        identity_key = hashlib.sha256(
-            f"{record['provider']}:{str(record['identity'].get('email') or '').lower()}".encode("utf-8")
-        ).hexdigest()
-        failures = _TEMP_ACCESS_FAILURES.setdefault(identity_key, deque())
-        failure_floor = now - _TEMP_ACCESS_FAILURE_WINDOW_SECONDS
-        while failures and failures[0] < failure_floor:
-            failures.popleft()
-        if len(failures) >= _TEMP_ACCESS_CHALLENGE_MAX_ATTEMPTS:
-            _TEMP_ACCESS_CHALLENGES.pop(challenge, None)
-            return None
-
-        code_matches = (
-            len(access_code) <= 512
-            and hmac.compare_digest(access_code.encode("utf-8"), configured_code.encode("utf-8"))
-        )
-        if not code_matches:
-            failures.append(now)
-            record["attempts"] += 1
-            if record["attempts"] >= _TEMP_ACCESS_CHALLENGE_MAX_ATTEMPTS:
-                _TEMP_ACCESS_CHALLENGES.pop(challenge, None)
-            return None
-
-        _TEMP_ACCESS_FAILURES.pop(identity_key, None)
-        return _TEMP_ACCESS_CHALLENGES.pop(challenge)
-
-
 @app.get(
     "/user/auth-status",
     tags=["Authentication"],
@@ -2601,14 +2508,6 @@ def google_oauth_callback(request_body: Dict[str, Any]) -> Dict[str, Any]:
 
     if not token or not isinstance(token, str) or not token.strip():
         raise HTTPException(status_code=400, detail="Token is required")
-
-    if _temporary_access_code_enabled():
-        try:
-            identity = auth_service.verify_google_identity(token.strip())
-        except Exception as e:
-            logger.warning("Google authentication failed: %s", type(e).__name__)
-            raise HTTPException(status_code=401, detail="Google authentication failed")
-        return _start_temporary_access_challenge("google", identity)
 
     try:
         result = auth_service.verify_google_token(token.strip())
@@ -2636,14 +2535,6 @@ def user_login(request_body: Dict[str, Any]) -> Dict[str, Any]:
     if not email or not password:
         raise HTTPException(status_code=400, detail="Email and password are required")
 
-    if _temporary_access_code_enabled():
-        try:
-            identity = auth_service.verify_email_password(email, password)
-        except Exception as e:
-            logger.warning("Email/password authentication failed: %s", type(e).__name__)
-            raise HTTPException(status_code=401, detail="Invalid email or password")
-        return _start_temporary_access_challenge("email", identity)
-
     try:
         result = auth_service.login_with_email(email, password)
         return {
@@ -2655,45 +2546,6 @@ def user_login(request_body: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Login failed: {e}")
         raise HTTPException(status_code=401, detail=str(e))
-
-
-@app.post(
-    "/user/access-code",
-    tags=["Authentication"],
-    summary="Complete Temporary Access Verification",
-)
-def user_access_code(request_body: Dict[str, Any]) -> Dict[str, Any]:
-    if not _temporary_access_code_enabled():
-        raise HTTPException(status_code=404, detail="Unable to verify access code.")
-
-    challenge = request_body.get("challenge")
-    access_code = request_body.get("code")
-    if not isinstance(challenge, str) or not isinstance(access_code, str):
-        raise HTTPException(status_code=401, detail="Unable to verify access code.")
-    if len(challenge) > 256:
-        raise HTTPException(status_code=401, detail="Unable to verify access code.")
-
-    record = _consume_temporary_access_challenge(challenge, access_code)
-    if record is None:
-        raise HTTPException(status_code=401, detail="Unable to verify access code.")
-
-    try:
-        if record["provider"] == "google":
-            result = auth_service.login_with_google_identity(record["identity"])
-        else:
-            result = auth_service.create_session_for_user(record["identity"])
-    except Exception as e:
-        logger.error("Access-code login completion failed: %s", type(e).__name__)
-        raise HTTPException(status_code=503, detail="Authentication is temporarily unavailable.")
-
-    user = result["user"]
-    return {
-        "token": result["token"],
-        "id": user["id"],
-        "email": user["email"],
-        "name": user["name"],
-        "navigateUrl": "/chatpage",
-    }
 
 
 @app.post(
@@ -2712,12 +2564,7 @@ def user_signup(request_body: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Name, email, and password are required")
 
     try:
-        result = auth_service.signup_with_email(
-            email,
-            password,
-            name,
-            issue_session=not _temporary_access_code_enabled(),
-        )
+        result = auth_service.signup_with_email(email, password, name)
         return {
             "success": result["success"],
             "token": result["token"],
