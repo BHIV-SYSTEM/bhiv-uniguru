@@ -11,11 +11,15 @@ Unit test coverage for:
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Dict
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -121,6 +125,41 @@ def test_structured_logger_get_recent_entries(tmp_path):
         logger.log_request(request_id=f"req-{i}", route="/ask", latency_ms=float(i), status_code=200)
     entries = logger.get_recent_entries(n=3)
     assert len(entries) == 3
+
+
+def test_observability_failures_are_logged_and_reported(monkeypatch, caplog):
+    india_qa_store = ModuleType("retrieval.india_qa_store")
+    india_qa_store.lookup_india_qa = Mock(return_value=None)
+    monkeypatch.setitem(sys.modules, "retrieval.india_qa_store", india_qa_store)
+
+    from service import api as api_module
+
+    structured_logger = Mock()
+    structured_logger.log_request.side_effect = OSError("write failed")
+    structured_logger.get_recent_entries.side_effect = OSError("read failed")
+    metrics_collector = Mock()
+    metrics_collector.to_prometheus_lines.side_effect = OSError("export failed")
+    metrics_collector.get_snapshot.side_effect = OSError("snapshot failed")
+    monkeypatch.setattr(api_module, "_structured_logger", structured_logger)
+    monkeypatch.setattr(api_module, "_metrics_collector", metrics_collector)
+    api_client = TestClient(api_module.app)
+
+    with caplog.at_level(logging.ERROR, logger="uniguru.service.api"):
+        metrics_response = api_client.get("/metrics")
+        sample_response = api_client.get("/observability/sample")
+
+    assert metrics_response.status_code == 200
+    assert "uniguru_requests_total" in metrics_response.text
+    assert sample_response.status_code == 200
+    assert sample_response.json()["status"] == "degraded"
+    assert sample_response.json()["errors"] == [
+        "structured_log_read_failed",
+        "metrics_snapshot_read_failed",
+    ]
+    assert "Could not write structured request log (OSError)" in caplog.text
+    assert "Could not append extended Prometheus metrics (OSError)" in caplog.text
+    assert "Could not read recent structured logs (OSError)" in caplog.text
+    assert "Could not read extended metrics snapshot (OSError)" in caplog.text
 
 
 # ---------------------------------------------------------------------------

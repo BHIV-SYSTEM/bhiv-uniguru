@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -141,6 +142,29 @@ def test_orchestrator_startup_health_probe_uses_model_readiness():
     assert get_mock.call_args.args[0] == "http://uniguru-inference-gateway:8001/health"
     assert health["status"] == "ready"
     assert health["available"] is True
+
+
+def test_orchestrator_startup_health_probe_skips_wildcard_bind_address():
+    orch = CentralOrchestrator(llm_url="http://0.0.0.0:8001/generate")
+
+    with patch("backend.intelligence.central_orchestrator.requests.get") as get_mock:
+        health = orch.check_inference_health()
+
+    get_mock.assert_not_called()
+    assert health["status"] == "not_probed"
+    assert health["available"] is None
+
+
+def test_tokenizer_encoding_failure_logs_and_uses_character_fallback(caplog):
+    orch = CentralOrchestrator(llm_url="http://127.0.0.1:8001/generate")
+    orch._tokenizer_checked = True
+    orch._tokenizer = MagicMock()
+    orch._tokenizer.encode.side_effect = ValueError("encoding failed")
+
+    with caplog.at_level(logging.WARNING, logger="uniguru.intelligence.central_orchestrator"):
+        assert orch._count_tokens("abcdef") == 1
+
+    assert "Tokenizer encoding failed (ValueError)" in caplog.text
 
 
 def test_orchestrator_startup_health_probe_reports_connection_failure():

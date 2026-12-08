@@ -257,7 +257,9 @@ def test_health_and_ready_report_unavailable_when_gateway_creds_missing(monkeypa
     h = client.get("/health").json()
     assert h["checks"]["llm_available"] is False
     assert h["checks"]["llm_config_ready"] is False
+    assert h["checks"]["using_gateway"] is True
     assert h["checks"]["missing_gateway_credentials"] is True
+    assert h["checks"]["qwen_inference_ready"] is False
 
     r = client.get("/health/ready").json()
     assert r["status"] == "degraded"

@@ -168,7 +168,7 @@ class CentralOrchestrator:
         """Probe local Qwen or the internal gateway without blocking API startup."""
         parsed = urlparse(self.llm_url)
         host = (parsed.hostname or "").lower()
-        is_local_qwen = host in {"localhost", "127.0.0.1", "0.0.0.0"} and parsed.port == 8001
+        is_local_qwen = host in {"localhost", "127.0.0.1"} and parsed.port == 8001
         is_gateway = host == "uniguru-inference-gateway"
         if not (is_local_qwen or is_gateway):
             self._inference_health = {
@@ -292,8 +292,11 @@ class CentralOrchestrator:
         if self._tokenizer is not None:
             try:
                 return len(self._tokenizer.encode(text, add_special_tokens=False))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "Tokenizer encoding failed (%s); using character-based fallback.",
+                    type(exc).__name__,
+                )
         return max(1, len(text) // 4)
 
     # ------------------------------------------------------------------
