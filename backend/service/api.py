@@ -1070,8 +1070,11 @@ async def observability_and_throttle(request: Request, call_next):
                 error_class=_error_class,
                 session_id=request.headers.get("X-Session-Id"),
             )
-        except Exception:
-            pass  # Never let observability break request handling
+        except Exception as exc:
+            logger.error(
+                "Could not write structured request log (%s); request handling continues.",
+                type(exc).__name__,
+            )
 
     response.headers["X-RateLimit-Limit"] = str(applied_limit)
     response.headers["X-RateLimit-Window-Seconds"] = str(_RATE_LIMIT_WINDOW_SECONDS)
@@ -1493,8 +1496,11 @@ def metrics(request: Request) -> PlainTextResponse:
     if _metrics_collector is not None:
         try:
             lines.extend(_metrics_collector.to_prometheus_lines())
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.error(
+                "Could not append extended Prometheus metrics (%s); serving core metrics only.",
+                type(exc).__name__,
+            )
     return PlainTextResponse("\n".join(lines) + "\n")
 
 
@@ -1526,22 +1532,26 @@ def metrics_reset(request: Request) -> Dict[str, Any]:
 def observability_sample(request: Request) -> Dict[str, Any]:
     _enforce_service_auth(request)
     entries = []
+    errors = []
     if _structured_logger is not None:
         try:
             entries = _structured_logger.get_recent_entries(n=10)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.error("Could not read recent structured logs (%s).", type(exc).__name__)
+            errors.append("structured_log_read_failed")
     collector_snapshot = {}
     if _metrics_collector is not None:
         try:
             collector_snapshot = _metrics_collector.get_snapshot()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.error("Could not read extended metrics snapshot (%s).", type(exc).__name__)
+            errors.append("metrics_snapshot_read_failed")
     return {
-        "status": "ok",
+        "status": "degraded" if errors else "ok",
         "service": "uniguru-live-reasoning",
         "sample_log_entries": entries,
         "extended_metrics_snapshot": collector_snapshot,
+        "errors": errors,
     }
 
 
