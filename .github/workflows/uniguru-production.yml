@@ -83,6 +83,8 @@ jobs:
           UNIGURU_API_TOKEN=ci-validation-placeholder-token
           INFERENCE_GATEWAY_API_KEY=ci-validation-placeholder-gateway-key
           UNIGURU_LLM_URL=http://uniguru-inference-gateway:8001/v1/chat/completions
+          UNIGURU_TEMP_ACCESS_CODE_ENABLED=false
+          UNIGURU_TEMP_ACCESS_CODE=
           EOF
 
           chmod 600 .env.production
@@ -405,6 +407,20 @@ jobs:
           tar -xzf deployment.tar.gz
           rm -f deployment.tar.gz
           chmod 600 .env.production
+
+          if ! grep -q '^UNIGURU_TEMP_ACCESS_CODE_ENABLED=' .env.production; then
+            printf '\nUNIGURU_TEMP_ACCESS_CODE_ENABLED=true\n' >> .env.production
+          fi
+          TEMP_ACCESS_ENABLED=\$(sed -n 's/^UNIGURU_TEMP_ACCESS_CODE_ENABLED=//p' .env.production | tail -n 1 | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          if [ -z "\$TEMP_ACCESS_ENABLED" ]; then
+            printf '\nUNIGURU_TEMP_ACCESS_CODE_ENABLED=true\n' >> .env.production
+            TEMP_ACCESS_ENABLED=true
+          fi
+          if printf '%s' "\$TEMP_ACCESS_ENABLED" | grep -Eiq '^(1|true|yes|on)$' &&
+             ! grep -Eq '^UNIGURU_TEMP_ACCESS_CODE=[^[:space:]]' .env.production; then
+            echo "ERROR: Set UNIGURU_TEMP_ACCESS_CODE in the production environment file, or disable the temporary access check."
+            exit 1
+          fi
 
           # Ensure internal CPU inference gateway key & URL exist in .env.production
           # without printing secrets or overwriting admin-provided values.

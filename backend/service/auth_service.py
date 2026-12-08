@@ -548,7 +548,6 @@ class LocalAuthService:
             raise ValueError("Google identity is invalid")
 
         self._ensure_ready()
-        token = secrets.token_hex(32)
         now_dt = datetime.now(timezone.utc)
         now_iso = now_dt.isoformat()
 

@@ -693,6 +693,8 @@ _TEMP_ACCESS_CHALLENGES: Dict[str, Dict[str, Any]] = {}
 _TEMP_ACCESS_CHALLENGES_LOCK = threading.Lock()
 _TEMP_ACCESS_CHALLENGE_TTL_SECONDS = 300
 _TEMP_ACCESS_CHALLENGE_MAX_ATTEMPTS = 5
+_TEMP_ACCESS_FAILURES: Dict[str, deque[float]] = {}
+_TEMP_ACCESS_FAILURE_WINDOW_SECONDS = 15 * 60
 
 
 def _resolve_client_ip(request: Request) -> str:
@@ -2519,6 +2521,12 @@ def _start_temporary_access_challenge(
         ]
         for key in expired_challenges:
             _TEMP_ACCESS_CHALLENGES.pop(key, None)
+        failure_floor = now - _TEMP_ACCESS_FAILURE_WINDOW_SECONDS
+        for key, failures in list(_TEMP_ACCESS_FAILURES.items()):
+            while failures and failures[0] < failure_floor:
+                failures.popleft()
+            if not failures:
+                _TEMP_ACCESS_FAILURES.pop(key, None)
         _TEMP_ACCESS_CHALLENGES[challenge] = {
             "provider": provider,
             "identity": identity,
@@ -2544,16 +2552,29 @@ def _consume_temporary_access_challenge(
             _TEMP_ACCESS_CHALLENGES.pop(challenge, None)
             return None
 
+        identity_key = hashlib.sha256(
+            f"{record['provider']}:{str(record['identity'].get('email') or '').lower()}".encode("utf-8")
+        ).hexdigest()
+        failures = _TEMP_ACCESS_FAILURES.setdefault(identity_key, deque())
+        failure_floor = now - _TEMP_ACCESS_FAILURE_WINDOW_SECONDS
+        while failures and failures[0] < failure_floor:
+            failures.popleft()
+        if len(failures) >= _TEMP_ACCESS_CHALLENGE_MAX_ATTEMPTS:
+            _TEMP_ACCESS_CHALLENGES.pop(challenge, None)
+            return None
+
         code_matches = (
             len(access_code) <= 512
             and hmac.compare_digest(access_code.encode("utf-8"), configured_code.encode("utf-8"))
         )
         if not code_matches:
+            failures.append(now)
             record["attempts"] += 1
             if record["attempts"] >= _TEMP_ACCESS_CHALLENGE_MAX_ATTEMPTS:
                 _TEMP_ACCESS_CHALLENGES.pop(challenge, None)
             return None
 
+        _TEMP_ACCESS_FAILURES.pop(identity_key, None)
         return _TEMP_ACCESS_CHALLENGES.pop(challenge)
 
 

@@ -14,9 +14,12 @@ interface LoginboxProps {
 const Loginbox: React.FC<LoginboxProps> = ({ onLoginSuccess }) => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [accessCode, setAccessCode] = useState("");
+  const [challenge, setChallenge] = useState("");
+  const [requiresAccessCode, setRequiresAccessCode] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [isLoading, setIsLoading] = useState(false);
-  const { login, googleLogin } = useAuth();
+  const { login, googleLogin, verifyAccessCode } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -26,7 +29,13 @@ const Loginbox: React.FC<LoginboxProps> = ({ onLoginSuccess }) => {
     toast.loading("Signing you in...", { id: "login" });
 
     try {
-      await login(email, password);
+      const result = await login(email, password);
+      if (result.requiresAccessCode && result.challenge) {
+        setChallenge(result.challenge);
+        setRequiresAccessCode(true);
+        toast.dismiss("login");
+        return;
+      }
 
       toast.success("Welcome back! Redirecting to chat...", { id: "login" });
       onLoginSuccess();
@@ -41,13 +50,41 @@ const Loginbox: React.FC<LoginboxProps> = ({ onLoginSuccess }) => {
     }
   };
 
+  const handleAccessCodeSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setIsLoading(true);
+    setError(undefined);
+    toast.loading("Verifying access...", { id: "access-code" });
+
+    try {
+      await verifyAccessCode(challenge, accessCode);
+      toast.success("Welcome! Redirecting to chat...", { id: "access-code" });
+      onLoginSuccess();
+      navigate("/chatpage");
+    } catch (err) {
+      const errorMessage = err instanceof Error
+        ? err.message
+        : "Unable to verify access code. Please try again.";
+      setError(errorMessage);
+      toast.error(errorMessage, { id: "access-code" });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleGoogleSuccess = async (credential: string) => {
     setIsLoading(true);
     setError(undefined);
     toast.loading("Signing in with Google...", { id: "google-login" });
 
     try {
-      await googleLogin(credential);
+      const result = await googleLogin(credential);
+      if (result.requiresAccessCode && result.challenge) {
+        setChallenge(result.challenge);
+        setRequiresAccessCode(true);
+        toast.dismiss("google-login");
+        return;
+      }
 
       toast.success("Welcome! Redirecting to chat...", { id: "google-login" });
       onLoginSuccess();
@@ -68,58 +105,96 @@ const Loginbox: React.FC<LoginboxProps> = ({ onLoginSuccess }) => {
   };
 
   return (
-    <AuthCard title="Welcome Back">
-      <form onSubmit={handleSubmit}>
-        <AuthInput
-          type="email"
-          name="email"
-          placeholder="Email or Phone"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          required
-          autoComplete="email"
-          label="Username"
-          error={error}
-        />
-
-        <AuthInput
-          type="password"
-          name="password"
-          placeholder="Password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-          autoComplete="current-password"
-          label="Password"
-        />
-
-        <AuthButton
-          type="submit"
-          loading={isLoading}
-          disabled={isLoading}
-          variant="primary"
-        >
-          {isLoading ? "Logging in..." : "Log In"}
-        </AuthButton>
-
-        {/* Divider */}
-        <div className="flex items-center my-4 sm:my-6">
-          <div className="flex-1 border-t border-gray-600"></div>
-          <span className="px-3 sm:px-4 text-gray-400 text-xs sm:text-sm">or</span>
-          <div className="flex-1 border-t border-gray-600"></div>
-        </div>
-
-        {/* Google OAuth Button */}
-        <div className="relative">
-          <GoogleOAuthProduction
-            onSuccess={handleGoogleSuccess}
-            onError={handleGoogleError}
-            disabled={isLoading}
-            text="Continue with Google"
-            className="w-full"
+    <AuthCard
+      title={requiresAccessCode ? "Security Verification" : "Welcome Back"}
+      subtitle={requiresAccessCode ? "Enter your security access code to continue." : undefined}
+    >
+      {requiresAccessCode ? (
+        <form onSubmit={handleAccessCodeSubmit}>
+          <AuthInput
+            type="text"
+            name="accessCode"
+            placeholder="Enter access code"
+            value={accessCode}
+            onChange={(e) => setAccessCode(e.target.value)}
+            required
+            autoComplete="one-time-code"
+            label="Security access code"
+            error={error}
           />
-        </div>
-      </form>
+          <AuthButton
+            type="submit"
+            loading={isLoading}
+            disabled={isLoading || !challenge}
+            variant="primary"
+          >
+            {isLoading ? "Verifying..." : "Verify and Continue"}
+          </AuthButton>
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => {
+              setRequiresAccessCode(false);
+              setChallenge("");
+              setAccessCode("");
+              setError(undefined);
+            }}
+            className="mt-4 w-full text-sm text-blue-300 hover:text-blue-200 underline disabled:opacity-50"
+          >
+            Back to login
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={handleSubmit}>
+          <AuthInput
+            type="email"
+            name="email"
+            placeholder="Email or Phone"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            autoComplete="email"
+            label="Username"
+            error={error}
+          />
+
+          <AuthInput
+            type="password"
+            name="password"
+            placeholder="Password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            autoComplete="current-password"
+            label="Password"
+          />
+
+          <AuthButton
+            type="submit"
+            loading={isLoading}
+            disabled={isLoading}
+            variant="primary"
+          >
+            {isLoading ? "Logging in..." : "Log In"}
+          </AuthButton>
+
+          <div className="flex items-center my-4 sm:my-6">
+            <div className="flex-1 border-t border-gray-600"></div>
+            <span className="px-3 sm:px-4 text-gray-400 text-xs sm:text-sm">or</span>
+            <div className="flex-1 border-t border-gray-600"></div>
+          </div>
+
+          <div className="relative">
+            <GoogleOAuthProduction
+              onSuccess={handleGoogleSuccess}
+              onError={handleGoogleError}
+              disabled={isLoading}
+              text="Continue with Google"
+              className="w-full"
+            />
+          </div>
+        </form>
+      )}
     </AuthCard>
   );
 };

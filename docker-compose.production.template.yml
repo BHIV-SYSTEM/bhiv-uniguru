@@ -23,6 +23,8 @@ services:
       UNIGURU_ENVIRONMENT: "production"
       UNIGURU_CORS_ORIGINS: "${UNIGURU_CORS_ORIGINS:-https://uni-guru.vercel.app}"
       UNIGURU_LLM_URL: ${UNIGURU_LLM_URL:-http://uniguru-inference-gateway:8001/v1/chat/completions}
+      UNIGURU_TEMP_ACCESS_CODE_ENABLED: "${UNIGURU_TEMP_ACCESS_CODE_ENABLED:-true}"
+      UNIGURU_TEMP_ACCESS_CODE: "${UNIGURU_TEMP_ACCESS_CODE:-}"
 
     expose:
       - "8000"
