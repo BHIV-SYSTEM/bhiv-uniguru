@@ -168,7 +168,7 @@ class CentralOrchestrator:
         """Probe local Qwen or the internal gateway without blocking API startup."""
         parsed = urlparse(self.llm_url)
         host = (parsed.hostname or "").lower()
-        is_local_qwen = host in {"localhost", "127.0.0.1", "0.0.0.0"} and parsed.port == 8001
+        is_local_qwen = host in {"localhost", "127.0.0.1"} and parsed.port == 8001
         is_gateway = host == "uniguru-inference-gateway"
         if not (is_local_qwen or is_gateway):
             self._inference_health = {
