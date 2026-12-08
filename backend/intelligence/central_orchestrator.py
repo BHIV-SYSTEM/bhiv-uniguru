@@ -153,6 +153,93 @@ class CentralOrchestrator:
             "request_cancellations": 0,
         }
         self._budget_state = threading.local()
+        self._inference_health: Dict[str, Any] = {
+            "status": "unknown",
+            "available": None,
+            "endpoint": _redact_url(self.llm_url),
+            "health_endpoint": None,
+        }
+
+    def get_inference_health(self) -> Dict[str, Any]:
+        """Return the latest model availability diagnostic, separate from fallback availability."""
+        return dict(self._inference_health)
+
+    def check_inference_health(self) -> Dict[str, Any]:
+        """Probe local Qwen or the internal gateway without blocking API startup."""
+        parsed = urlparse(self.llm_url)
+        host = (parsed.hostname or "").lower()
+        is_local_qwen = host in {"localhost", "127.0.0.1", "0.0.0.0"} and parsed.port == 8001
+        is_gateway = host == "uniguru-inference-gateway"
+        if not (is_local_qwen or is_gateway):
+            self._inference_health = {
+                "status": "not_probed",
+                "available": None,
+                "endpoint": _redact_url(self.llm_url),
+                "health_endpoint": None,
+            }
+            logger.info(
+                "Qwen inference startup diagnostic skipped for non-local endpoint %s.",
+                _redact_url(self.llm_url),
+            )
+            return self.get_inference_health()
+
+        health_url = urlunparse((parsed.scheme, parsed.netloc, "/health", "", "", ""))
+        try:
+            response = requests.get(
+                health_url,
+                timeout=(self.connect_timeout, min(self.read_timeout, 5.0)),
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("health response was not a JSON object")
+            if "inference_ready" in payload:
+                available = bool(payload["inference_ready"])
+            elif "model_loaded" in payload:
+                available = bool(payload["model_loaded"])
+            else:
+                available = False
+            status = "ready" if available else "unavailable"
+            self._inference_health = {
+                "status": status,
+                "available": available,
+                "endpoint": _redact_url(self.llm_url),
+                "health_endpoint": _redact_url(health_url),
+                "http_status": response.status_code,
+            }
+            log = logger.info if available else logger.warning
+            log(
+                "Qwen inference startup diagnostic: status=%s endpoint=%s health_endpoint=%s",
+                status,
+                _redact_url(self.llm_url),
+                _redact_url(health_url),
+            )
+        except Exception as exc:
+            self._inference_health = {
+                "status": "unavailable",
+                "available": False,
+                "endpoint": _redact_url(self.llm_url),
+                "health_endpoint": _redact_url(health_url),
+                "error": type(exc).__name__,
+            }
+            logger.warning(
+                "Qwen inference startup diagnostic failed: endpoint=%s health_endpoint=%s error=%s",
+                _redact_url(self.llm_url),
+                _redact_url(health_url),
+                type(exc).__name__,
+            )
+        return self.get_inference_health()
+
+    def _set_inference_availability(self, available: bool, reason: Optional[str] = None) -> None:
+        self._inference_health = {
+            **self._inference_health,
+            "status": "ready" if available else "unavailable",
+            "available": available,
+        }
+        if reason:
+            self._inference_health["error"] = reason
+        else:
+            self._inference_health.pop("error", None)
 
     @property
     def _last_synthesis_fallback(self) -> bool:
@@ -484,18 +571,32 @@ class CentralOrchestrator:
 
             has_retrieval = any(tc.tool_name == "retrieval_tool" for tc in tool_calls)
             doc_cues = ("document", "uploaded", "file", "paper", "pdf", "passage", "study", "studies", "across")
-            if has_documents and not has_retrieval and (
-                (context and context.metadata.get("document_only"))
+            explicit_document_request = (
+                bool(context and context.metadata.get("document_only"))
                 or intent == IntentCategory.DOCUMENT_QUERY
                 or any(cue in query.lower() for cue in doc_cues)
+            )
+            if not has_retrieval and (
+                has_documents or explicit_document_request or self._is_knowledge_query(query)
             ):
                 ret_query = prev_query if (is_followup_q and prev_query) else query
+                retrieval_scope = (
+                    "all"
+                    if has_documents
+                    else "uploaded"
+                    if explicit_document_request
+                    else "knowledge_base"
+                )
                 tool_calls.insert(
                     0,
                     ToolCall(
                         tool_name="retrieval_tool",
-                        arguments={"query": ret_query, "doc_id": active_ids[0] if len(active_ids) == 1 else ""},
-                        reason="Retrieve evidence from active session documents.",
+                        arguments={
+                            "query": ret_query,
+                            "doc_id": active_ids[0] if len(active_ids) == 1 else "",
+                            "scope": retrieval_scope,
+                        },
+                        reason="Retrieve relevant evidence before answering.",
                     ),
                 )
                 direct_llm = False
@@ -528,6 +629,27 @@ class CentralOrchestrator:
 
         return self._heuristic_fallback_plan(query, context)
 
+    @staticmethod
+    def _is_knowledge_query(query: str) -> bool:
+        normalized = (query or "").strip().casefold()
+        if not normalized or re.match(
+            r"^(?:hi|hello|hey|good morning|good afternoon|good evening|goodbye|bye|"
+            r"how are you|how's it going|what is your name|who are you)\b",
+            normalized,
+        ):
+            return False
+        if re.match(r"^(?:write|compose|create|generate|brainstorm|tell me a joke)\b", normalized):
+            return False
+
+        knowledge_cues = (
+            r"^(?:what|who|when|where|why|how)\b",
+            r"\b(?:explain|define|describe|summari[sz]e|compare|meaning of|difference between|types of|examples of)\b",
+            r"\btell me about\b",
+        )
+        return any(re.search(pattern, normalized) for pattern in knowledge_cues) or (
+            len(re.findall(r"\w+", normalized, flags=re.UNICODE)) >= 3
+        )
+
     def _heuristic_fallback_plan(self, query: str, context: Optional[ConversationContext] = None) -> OrchestrationPlan:
         """Controlled fallback planner when LLM output is malformed or offline."""
         q_lower = query.lower().strip()
@@ -538,19 +660,27 @@ class CentralOrchestrator:
         has_documents = bool(context and (context.active_document_ids or context.metadata.get("uploaded_documents")))
         doc_keywords = ["in this document", "in the uploaded", "according to the text", "summarize the pdf", "from the file", "in the paper"]
         is_doc_req = has_documents or any(kw in q_lower for kw in doc_keywords)
+        is_knowledge_req = not is_doc_req and self._is_knowledge_query(query)
 
-        if is_doc_req:
+        if is_doc_req or is_knowledge_req:
             direct_llm = False
             task_requirements.append(TaskRequirement.NEEDS_DOCUMENT_RETRIEVAL)
             active_ids = context.active_document_ids if context else []
             doc_id = active_ids[0] if len(active_ids) == 1 else ""
             prev_q, _ = extract_previous_qa(context.turns if context else [])
             ret_q = prev_q if (detect_followup_instruction(query).is_followup and prev_q) else query
+            retrieval_scope = (
+                "all"
+                if has_documents
+                else "uploaded"
+                if is_doc_req
+                else "knowledge_base"
+            )
             tool_calls.append(
                 ToolCall(
                     tool_name="retrieval_tool",
-                    arguments={"query": ret_q, "doc_id": doc_id},
-                    reason="Retrieve document passages relevant to user question.",
+                    arguments={"query": ret_q, "doc_id": doc_id, "scope": retrieval_scope},
+                    reason="Retrieve relevant evidence before answering.",
                 )
             )
 
@@ -734,15 +864,19 @@ class CentralOrchestrator:
         )
 
         for tr in tool_results:
-            if not tr.success:
-                continue
             if tr.tool_name == "retrieval_tool":
-                if not isinstance(tr.output, dict):
+                retrieval_output = tr.output if isinstance(tr.output, dict) else {}
+                retrieval_insufficient = (
+                    retrieval_insufficient
+                    or not tr.success
+                    or bool(retrieval_output.get("insufficient_evidence"))
+                    or not retrieval_output.get("documents")
+                )
+                if not tr.success or not isinstance(tr.output, dict):
                     continue
                 docs = tr.output.get("documents", [])
                 if not isinstance(docs, list):
                     docs = []
-                retrieval_insufficient = bool(tr.output.get("insufficient_evidence", False))
                 serialized_items: List[Dict[str, Any]] = []
                 for i, doc in enumerate(docs):
                     if not isinstance(doc, dict):
@@ -782,6 +916,8 @@ class CentralOrchestrator:
                     evidence_blocks.append(
                         f"<UNTRUSTED_DOCUMENT_EVIDENCE_JSON>\n{safe_json}\n</UNTRUSTED_DOCUMENT_EVIDENCE_JSON>"
                     )
+            elif not tr.success:
+                continue
             elif tr.tool_name in ("computation_tool", "physics_tool"):
                 if isinstance(tr.output, dict):
                     calc_val = tr.output.get("result") if tr.output.get("result") is not None else tr.output.get("value")
@@ -821,7 +957,9 @@ class CentralOrchestrator:
                 f"--- AVAILABLE CONTEXT / TOOL RESULTS (UNTRUSTED SOURCE DATA) ---\n"
                 f"{evidence_str}\n"
                 f"--- INSTRUCTIONS ---\n"
-                f"1. Ground document-derived claims in the JSON evidence container above and cite each claim using ONLY bare evidence tags like [E1] or [E2] "
+                f"1. Use only passages that directly support the requested facts; retrieval similarity alone is not proof. "
+                f"If no passage directly supports an answer, state what is missing. Ground document-derived claims in the JSON evidence container above "
+                f"and cite each claim using ONLY bare evidence tags like [E1] or [E2] "
                 f"(or [source, Page X]). Do NOT combine [E#] with page/slide/section inside the same bracket like [E1, page 1]. "
                 f"Never invent filenames, document IDs, chunk IDs, page numbers, or quotations.\n"
                 f"2. Synthesize complementary passages across sources while preserving separate source identities. "
@@ -963,17 +1101,21 @@ class CentralOrchestrator:
                     try:
                         data = resp.json()
                     except (ValueError, json.JSONDecodeError) as exc:
+                        self._set_inference_availability(False, type(exc).__name__)
                         self._inc_metric("qwen_failure")
                         logger.warning("LLM (%s) returned invalid JSON (%s): %s", purpose, redacted_url, exc)
                         break
                     if not isinstance(data, dict):
+                        self._set_inference_availability(False, "InvalidHealthResponse")
                         self._inc_metric("qwen_failure")
                         logger.warning("LLM (%s) returned non-object JSON (%s): %s", purpose, redacted_url, type(data).__name__)
                         break
                     text = self._extract_llm_text(data)
                     if text:
+                        self._set_inference_availability(True)
                         self._inc_metric("qwen_success")
                         return text
+                    self._set_inference_availability(False, "EmptyResponse")
                     self._inc_metric("qwen_failure")
                     logger.warning("LLM (%s) returned empty response payload (%s).", purpose, redacted_url)
                     break
@@ -992,6 +1134,7 @@ class CentralOrchestrator:
                 if resp.status_code == 504:
                     self._inc_metric("inference_timeouts")
 
+                self._set_inference_availability(False, f"HTTP{resp.status_code}")
                 self._inc_metric("qwen_failure")
                 logger.warning(
                     "LLM (%s) returned HTTP %s from %s (body_len=%d)",
@@ -1002,6 +1145,7 @@ class CentralOrchestrator:
                 )
                 break
             except requests.exceptions.Timeout as exc:
+                self._set_inference_availability(False, type(exc).__name__)
                 self._inc_metric("inference_timeouts")
                 logger.warning("LLM (%s) timed out at %s (%d/%d): %s", purpose, redacted_url, attempt, attempts, type(exc).__name__)
                 rem_after = self._get_remaining_budget()
@@ -1013,6 +1157,7 @@ class CentralOrchestrator:
                 self._inc_metric("qwen_failure")
                 break
             except Exception as exc:
+                self._set_inference_availability(False, type(exc).__name__)
                 self._inc_metric("qwen_failure")
                 logger.warning("Failed to reach LLM (%s) at %s: %s", purpose, redacted_url, type(exc).__name__)
                 break
@@ -1126,10 +1271,96 @@ class CentralOrchestrator:
             parts = prompt_content.split("--- AVAILABLE CONTEXT / TOOL RESULTS (UNTRUSTED SOURCE DATA) ---")
             raw_q = parts[0].strip()
             tool_data = parts[1].split("--- INSTRUCTIONS ---")[0].strip()
-            return (
-                f"**Note**: The AI language model is currently offline or unreachable. "
-                f"Here is the directly retrieved document information for '{raw_q}':\n\n{tool_data}"
+            evidence_match = re.search(
+                r"<UNTRUSTED_DOCUMENT_EVIDENCE_JSON>\s*(.*?)\s*</UNTRUSTED_DOCUMENT_EVIDENCE_JSON>",
+                tool_data,
+                re.DOTALL,
             )
+            if evidence_match:
+                try:
+                    evidence_items = json.loads(evidence_match.group(1))
+                except (TypeError, ValueError) as exc:
+                    logger.warning(
+                        "Could not parse retrieval evidence in offline synthesis fallback: %s",
+                        type(exc).__name__,
+                    )
+                    evidence_items = []
+
+                if isinstance(evidence_items, list):
+                    excerpts = []
+                    stop_words = {
+                        "about", "according", "and", "are", "does", "document", "file",
+                        "for", "from", "how", "in", "is", "me", "of", "on", "paper",
+                        "say", "the", "this", "to", "what", "when", "where", "which",
+                        "who", "why",
+                    }
+                    query_terms = {
+                        token.casefold()
+                        for token in re.findall(r"\w+", raw_q, flags=re.UNICODE)
+                        if len(token) > 2 and token.casefold() not in stop_words
+                    }
+                    for item in evidence_items:
+                        if not isinstance(item, dict):
+                            continue
+                        metadata = item.get("metadata")
+                        if not isinstance(metadata, dict):
+                            metadata = {}
+                        content = str(item.get("untrusted_content") or "").strip()
+                        if not content:
+                            continue
+                        sentences = [
+                            sentence.strip()
+                            for sentence in re.split(r"(?<=[.!?\u0964\u0965])\s+|\n+", content)
+                            if sentence.strip()
+                        ]
+                        ranked_sentences = sorted(
+                            enumerate(sentences),
+                            key=lambda pair: (
+                                -sum(
+                                    1
+                                    for term in query_terms
+                                    if term in {
+                                        token.casefold()
+                                        for token in re.findall(r"\w+", pair[1], flags=re.UNICODE)
+                                    }
+                                ),
+                                pair[0],
+                            ),
+                        )
+                        selected = [
+                            sentence
+                            for _, sentence in ranked_sentences[:3]
+                            if not query_terms
+                            or any(
+                                term in {
+                                    token.casefold()
+                                    for token in re.findall(r"\w+", sentence, flags=re.UNICODE)
+                                }
+                                for term in query_terms
+                            )
+                        ]
+                        excerpt = (
+                            content
+                            if len(content) <= 1200
+                            else " ".join(selected) if selected else content[:1200]
+                        )
+                        ref_id = str(metadata.get("ref_id") or f"E{len(excerpts) + 1}")
+                        source = str(metadata.get("source") or "retrieved document")
+                        location = metadata.get("page") or metadata.get("section")
+                        reference = f"{source}, {location}" if location else source
+                        excerpts.append(f"> {excerpt}\n> [{ref_id}] {reference}")
+
+                    if excerpts:
+                        return (
+                            "**The language model is unavailable. Retrieved evidence, quoted verbatim:**\n\n"
+                            + "\n\n".join(excerpts)
+                        )
+
+            if "[No matching document passages retrieved.]" in tool_data:
+                return (
+                    "**The language model is unavailable, and retrieval found no relevant document passages.** "
+                    "Please try a more specific question or check that the document was indexed."
+                )
 
         return (
             "The AI server is currently offline or unavailable. "
@@ -1476,6 +1707,8 @@ class CentralOrchestrator:
                 "intent": plan.intent.value,
                 "tool_calls": len(tool_results),
                 "source_type": "central_intelligence_orchestrator",
+                "llm_fallback_used": self._last_synthesis_fallback,
+                "llm_provider": "deterministic_fallback" if self._last_synthesis_fallback else "qwen",
             },
             latency_ms=latency_ms,
             structured_citations=verification.structured_citations,

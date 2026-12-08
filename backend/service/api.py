@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
@@ -119,6 +120,17 @@ class DebugRetrievalRequest(BaseModel):
 @asynccontextmanager
 async def _app_lifespan(_app):
     from retrieval.retriever import warm_rag_index
+
+    try:
+        try:
+            from intelligence.central_orchestrator import CentralOrchestrator
+        except ImportError:
+            from backend.intelligence.central_orchestrator import CentralOrchestrator
+
+        orchestrator = CentralOrchestrator.get_instance()
+        await asyncio.to_thread(orchestrator.check_inference_health)
+    except Exception:
+        logger.exception("Qwen inference startup diagnostic could not be completed; deterministic fallback remains enabled.")
 
     try:
         if await asyncio.to_thread(warm_rag_index):
@@ -668,6 +680,9 @@ def _status_group(code: int) -> str:
 
 
 _AUTH_RATE_LIMIT_MAX_REQUESTS = int(os.getenv("UNIGURU_AUTH_RATE_LIMIT_MAX_REQUESTS", "10"))
+_PASSWORD_RESET_RATE_LIMIT_MAX_REQUESTS = max(
+    1, int(os.getenv("UNIGURU_PASSWORD_RESET_RATE_LIMIT_MAX_REQUESTS", "5"))
+)
 _UPLOAD_RATE_LIMIT_MAX_REQUESTS = int(os.getenv("UNIGURU_UPLOAD_RATE_LIMIT_MAX_REQUESTS", "20"))
 _TRUST_PROXY_HEADERS = os.getenv("UNIGURU_TRUST_PROXY_HEADERS", "false").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -685,10 +700,11 @@ def _resolve_client_ip(request: Request) -> str:
 
 def _rate_limit_rule_for_path(path: str) -> Optional[tuple[str, int]]:
     p = path.rstrip("/") or "/"
+    if p == "/user/forgot-password":
+        return ("password_reset", _PASSWORD_RESET_RATE_LIMIT_MAX_REQUESTS)
     if p in {
         "/user/login",
         "/user/signup",
-        "/user/forgot-password",
         "/user/reset-password",
         "/auth/google/token",
     }:
@@ -1261,6 +1277,15 @@ def health_ecosystem() -> Dict[str, Any]:
 def health() -> Dict[str, Any]:
     kb = _kb_status()
     llm = conversation_router.llm_status()
+    try:
+        try:
+            from intelligence.central_orchestrator import CentralOrchestrator
+        except ImportError:
+            from backend.intelligence.central_orchestrator import CentralOrchestrator
+        qwen_inference = CentralOrchestrator.get_instance().get_inference_health()
+    except Exception:
+        logger.exception("Could not read Qwen inference health diagnostics.")
+        qwen_inference = {"status": "unknown", "available": None}
     return {
         "status": "ok",
         "service": "uniguru-live-reasoning",
@@ -1271,8 +1296,11 @@ def health() -> Dict[str, Any]:
             "reasoning_service": "ok",
             "router_active": True,
             "kb_loaded": kb["loaded"],
-            "llm_available": llm.get("available", False),
+            "llm_available": qwen_inference.get("available") is True,
+            "qwen_inference_ready": qwen_inference.get("available") is True,
         },
+        "qwen_inference": qwen_inference,
+        "fallback_available": True,
         "auth": {
             "required": _API_AUTH_REQUIRED,
             "mode": _AUTH_MODE,
@@ -1361,6 +1389,15 @@ def debug_retrieval(request: DebugRetrievalRequest, raw_request: Request) -> Dic
 def ready() -> Dict[str, Any]:
     kb = _kb_status()
     llm = conversation_router.llm_status()
+    try:
+        try:
+            from intelligence.central_orchestrator import CentralOrchestrator
+        except ImportError:
+            from backend.intelligence.central_orchestrator import CentralOrchestrator
+        qwen_inference = CentralOrchestrator.get_instance().get_inference_health()
+    except Exception:
+        logger.exception("Could not read Qwen inference readiness diagnostics.")
+        qwen_inference = {"status": "unknown", "available": None}
     ready_state = bool(kb["loaded"]) and bool(llm.get("available", False))
     return {
         "status": "ready" if ready_state else "degraded",
@@ -1369,9 +1406,12 @@ def ready() -> Dict[str, Any]:
             "system_running": True,
             "kb_loaded": kb["loaded"],
             "router_active": True,
-            "llm_status": "available" if llm.get("available", False) else "unavailable",
+            "llm_status": "available" if qwen_inference.get("available") is True else "fallback_only",
+            "qwen_inference": "available" if qwen_inference.get("available") is True else "unavailable",
         },
-        "llm": llm,
+        "qwen_inference": qwen_inference,
+        "fallback_available": True,
+        "llm": {**llm, "available": qwen_inference.get("available") is True, "fallback_available": True},
         "kb": kb,
     }
 
@@ -2330,22 +2370,68 @@ def chat_stream(request_body: Dict[str, Any], raw_request: Request) -> Streaming
 
     return StreamingResponse(_event_generator(), media_type="text/event-stream")
 
-def _send_password_reset_email(email: str, token: str) -> None:
-    """Send a password reset link using configured SMTP credentials."""
+def _password_reset_email_settings() -> tuple[str, int, str, str, str, str]:
     smtp_host = os.getenv("SMTP_HOST", "").strip()
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    try:
+        smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    except ValueError:
+        raise RuntimeError("SMTP_PORT must be a valid port.") from None
+    if not 1 <= smtp_port <= 65535:
+        raise RuntimeError("SMTP_PORT must be a valid port.")
     smtp_username = os.getenv("SMTP_USERNAME", "").strip()
     smtp_password = os.getenv("SMTP_PASSWORD", "")
     from_email = os.getenv("SMTP_FROM_EMAIL", "").strip() or smtp_username
-    frontend_url = os.getenv(
+    reset_url = os.getenv(
         "PASSWORD_RESET_URL",
         "https://uniguru.blackholeinfiverse.com/reset-password",
     ).strip()
 
     if not smtp_host or not from_email:
-        raise RuntimeError("SMTP_HOST and SMTP_FROM_EMAIL must be configured")
+        raise RuntimeError(
+            "Password reset email is not configured. Set SMTP_HOST and "
+            "SMTP_FROM_EMAIL (or SMTP_USERNAME)."
+        )
+    if smtp_username and not smtp_password:
+        raise RuntimeError(
+            "Password reset email is not configured. Set SMTP_PASSWORD for SMTP_USERNAME."
+        )
 
-    reset_link = f"{frontend_url}?token={token}"
+    try:
+        parsed_url = urlsplit(reset_url)
+        hostname = (parsed_url.hostname or "").lower()
+        if (
+            parsed_url.scheme.lower() != "https"
+            or not hostname
+            or hostname == "localhost"
+            or hostname.endswith(".localhost")
+            or hostname in {"127.0.0.1", "::1"}
+            or parsed_url.username
+            or parsed_url.password
+        ):
+            raise ValueError
+        if parsed_url.path in {"", "/"}:
+            parsed_url = parsed_url._replace(path="/reset-password")
+            reset_url = urlunsplit(parsed_url)
+    except ValueError:
+        raise RuntimeError(
+            "PASSWORD_RESET_URL must be an HTTPS URL for the production frontend."
+        ) from None
+
+    return smtp_host, smtp_port, smtp_username, smtp_password, from_email, reset_url
+
+
+def _send_password_reset_email(email: str, token: str) -> None:
+    """Send a password reset link using configured SMTP credentials."""
+    (
+        smtp_host,
+        smtp_port,
+        smtp_username,
+        smtp_password,
+        from_email,
+        reset_url,
+    ) = _password_reset_email_settings()
+    separator = "&" if urlsplit(reset_url).query else "?"
+    reset_link = f"{reset_url}{separator}{urlencode({'token': token})}"
 
     message = EmailMessage()
     message["Subject"] = "Reset your UniGuru password"
@@ -2484,31 +2570,46 @@ def user_forgot_password(request_body: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="A valid email is required")
 
     try:
+        _password_reset_email_settings()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+    try:
         token = auth_service.create_password_reset_token(email)
 
         if token:
             try:
                 _send_password_reset_email(email, token)
-            except Exception:
-                # Do not expose account existence or SMTP errors to the caller.
-                logger.exception("Password reset email delivery failed")
-
-                # Invalidate the token if delivery failed.
-                # The token is hashed in storage, so use the service's
-                # reset-token cleanup method added below if required.
+            except Exception as exc:
                 token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
                 try:
                     auth_service.delete_password_reset_token(token_hash)
-                except Exception:
-                    logger.exception("Could not invalidate undelivered reset token")
+                except Exception as cleanup_exc:
+                    logger.error(
+                        "Could not invalidate undelivered reset token (%s)",
+                        type(cleanup_exc).__name__,
+                    )
+                logger.error(
+                    "Password reset email delivery failed (%s)",
+                    type(exc).__name__,
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail="Password reset email delivery is unavailable. Try again later.",
+                ) from None
 
         return {
             "success": True,
-            "message": "If an account exists for this email, a password reset link will be sent."
+            "message": "If an account exists for this email, password reset instructions will be sent."
         }
 
-    except Exception:
-        logger.exception("Password reset request failed")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "Password reset request failed (%s)",
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=500,
             detail="Unable to process password reset request"
@@ -2523,12 +2624,15 @@ def user_forgot_password(request_body: Dict[str, Any]) -> Dict[str, Any]:
 def user_reset_password(request_body: Dict[str, Any]) -> Dict[str, Any]:
     token = str(request_body.get("token") or "").strip()
     password = str(request_body.get("password") or "")
+    confirm_password = str(request_body.get("confirmPassword") or "")
 
     if not token or not password:
         raise HTTPException(
             status_code=400,
             detail="Reset token and new password are required"
         )
+    if password != confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
 
     try:
         success = auth_service.reset_password(token, password)
@@ -2548,8 +2652,8 @@ def user_reset_password(request_body: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     except HTTPException:
         raise
-    except Exception:
-        logger.exception("Password reset failed")
+    except Exception as exc:
+        logger.error("Password reset failed (%s)", type(exc).__name__)
         raise HTTPException(
             status_code=500,
             detail="Unable to reset password"

@@ -55,7 +55,7 @@ _HEADERS = {
     "canonical name": "canonical_name", "sanskrit": "sanskrit", "transliteration": "transliteration",
     "śabda": "shabda", "sabda": "shabda", "dhātu": "dhatu", "dhatu": "dhatu",
     "vyākaraṇa": "vyakarana", "vyakarana": "vyakarana", "nirukta": "nirukta", "bīja": "beeja",
-    "bija": "beeja", "tattva": "tattva", "śakti": "shakti", "shakti": "shakti",
+    "bija": "beeja", "tattva": "tattva", "śakti": "shakti", "sakti": "shakti", "shakti": "shakti",
     "literal meaning": "literal_meaning", "functional meaning": "functional_meaning",
     "ontology": "ontology", "cosmology": "cosmology", "psychology": "psychology",
     "governance": "governance", "medicine": "medicine", "engineering": "engineering",

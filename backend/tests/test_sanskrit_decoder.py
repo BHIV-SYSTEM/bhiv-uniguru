@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ontology.sanskrit_decoder import (
@@ -23,6 +24,57 @@ def test_sanskar_source_retrieval_supports_all_supplied_concepts():
     assert result["provenance"]["source_documents"]
     assert result["knowledge_graph"]["metadata"]["consistency_valid"] is True
     assert result["civilizational_knowledge"]["coverage"]["coverage_pct"] >= 85.0
+
+
+def test_core_concepts_return_eight_source_scoped_stages_and_provenance():
+    expected_stages = ["śabda", "dhātu", "vyākaraṇa", "nirukta", "bīja", "tattva", "śakti", "functional_meaning"]
+    for query in ["dharma", "karma", "prana", "atman", "brahman", "yoga", "om"]:
+        result = decode_sanskrit_concept(query)
+        concept = result["canonical_concept"]
+        assert concept is not None
+        assert [stage["stage"] for stage in result["pipeline"]] == expected_stages
+        assert all(stage["value"] for stage in result["pipeline"])
+        assert all(stage["evidence"] for stage in result["pipeline"])
+        assert result["provenance"]["source_documents"]
+        assert all(
+            source["document"] == f"knowledge/sanskrit/{query}.md"
+            for source in result["provenance"]["source_documents"]
+        )
+        coverage = result["civilizational_knowledge"]["coverage"]
+        assert coverage["evidence_backed_layers"] < coverage["total_layers"]
+
+
+def test_mounted_runtime_health_decode_invalid_and_unknown_routes():
+    mounted_app = FastAPI()
+    mounted_app.mount("/v2", app)
+    client = TestClient(mounted_app)
+
+    health = client.get("/v2/health")
+    assert health.status_code == 200
+    assert health.json()["service"] == "uniguru-ecosystem-runtime"
+    assert "sanskrit_decoder" in health.json()["capabilities"]
+
+    decoded = client.post(
+        "/v2/runtime/sanskrit/decode",
+        json={"query": "dharma", "emit_proof": False},
+    )
+    assert decoded.status_code == 200
+    assert decoded.json()["decoder_result"]["canonical_concept"]["canonical_name"] == "dharma"
+
+    invalid = client.post(
+        "/v2/runtime/sanskrit/decode",
+        json={"query": "   ", "emit_proof": False},
+    )
+    assert invalid.status_code == 422
+
+    unknown = client.post(
+        "/v2/runtime/sanskrit/decode",
+        json={"query": "unknown-concept-xyz", "emit_proof": False},
+    )
+    assert unknown.status_code == 200
+    unknown_result = unknown.json()["decoder_result"]
+    assert unknown_result["canonical_concept"] is None
+    assert unknown_result["governed_response"]["evidence_classification"]["classification"] == "UNVERIFIED"
 
 
 def test_registry_builds_without_markdown_corpus(monkeypatch):

@@ -26,7 +26,6 @@ from learning_runtime.learning_intelligence import build_learning_intelligence
 from memory.constitutional_semantic_memory import stable_hash, utc_now_iso
 from ontology.sanskrit_decoder import decode_sanskrit_concept, load_sanskar_registry, traverse_concept_graph
 from retrieval.retrieval_engine import retrieve_from_masterdb
-from service.ecosystem_runtime import execute_ecosystem_runtime, verify_ecosystem_replay
 
 
 SCHEMA_VERSION = "UNIGURU_RUNTIME_RESPONSE_CONTRACT_V1"
@@ -365,6 +364,9 @@ class EcosystemRuntimeRequest(BaseModel):
 
 @app.post("/runtime/ecosystem/execute")
 def ecosystem_runtime_execute(request: EcosystemRuntimeRequest) -> Dict[str, Any]:
+    # Keep optional ecosystem integrations out of the decoder's startup path.
+    from service.ecosystem_runtime import execute_ecosystem_runtime
+
     return execute_ecosystem_runtime(
         query=request.query,
         emit_proof=request.emit_proof,
@@ -374,6 +376,9 @@ def ecosystem_runtime_execute(request: EcosystemRuntimeRequest) -> Dict[str, Any
 
 @app.post("/runtime/ecosystem/replay")
 def ecosystem_runtime_replay(request: EcosystemRuntimeRequest) -> Dict[str, Any]:
+    # Keep optional ecosystem integrations out of the decoder's startup path.
+    from service.ecosystem_runtime import verify_ecosystem_replay
+
     return verify_ecosystem_replay(
         query=request.query,
         emit_proof=request.emit_proof,
@@ -383,6 +388,9 @@ def ecosystem_runtime_replay(request: EcosystemRuntimeRequest) -> Dict[str, Any]
 
 @app.post("/mitra/ecosystem/ask")
 def mitra_ecosystem_ask(request: EcosystemRuntimeRequest) -> Dict[str, Any]:
+    # This handler is the only Mitra route that needs the ecosystem integration.
+    from service.ecosystem_runtime import execute_ecosystem_runtime
+
     result = execute_ecosystem_runtime(
         query=request.query,
         emit_proof=request.emit_proof,

@@ -39,6 +39,10 @@ try:
     from core.llm_config import resolve_llm_endpoint_config
 except ImportError:
     from backend.core.llm_config import resolve_llm_endpoint_config
+try:
+    from retrieval.india_qa_store import lookup_india_qa
+except ImportError:
+    from backend.retrieval.india_qa_store import lookup_india_qa
 
 
 class QueryRoutingType(str, Enum):
@@ -271,11 +275,19 @@ class ConversationRouter:
     def _conversation_answer(query: str, state: Dict[str, str]) -> Optional[str]:
         text = query.strip()
         lower = text.casefold().strip(" .,!?")
-        introduction = re.fullmatch(r"my name is\s+([A-Za-z][A-Za-z' -]{0,59})", lower)
+        introduction = re.fullmatch(
+            r"(?:my name is|i am|i'm|call me)\s+"
+            r"([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})",
+            text.rstrip(" .!?"),
+            re.IGNORECASE,
+        )
         if introduction:
-            name = text.strip().rstrip(".!?")[len("my name is"):].strip()
+            name = " ".join(part.capitalize() for part in introduction.group(1).split())
             state["preferred_name"] = name
             return f"Hi {name}! Nice to meet you. How can I help you?"
+        if re.fullmatch(r"(?:what is my name|what's my name|who am i|do you remember me)", lower):
+            name = state.get("preferred_name")
+            return f"Your name is {name}." if name else "You haven't told me your name yet."
         if re.fullmatch(r"(?:hi|hello|hey|good morning|good afternoon|good evening)(?: there)?", lower):
             name = state.get("preferred_name")
             return f"Hello {name}! How can I help you today?" if name else "Hello! How can I help you today?"
@@ -477,6 +489,81 @@ class ConversationRouter:
                     synthetic_history.append({"sender": "bot", "content": prev_answer})
                 context_map["conversation_history"] = synthetic_history
 
+        has_active_docs = bool(
+            context_map.get("active_document_ids")
+            or context_map.get("has_session_documents")
+            or context_map.get("document_only")
+        )
+
+        # Direct lookup over the curated 100 India Q&As: returns ONLY the exact answer.
+        if (
+            not followup_intent.is_followup
+            and not has_active_docs
+            and not self._requires_strict_verification(query)
+        ):
+            india_hit = lookup_india_qa(query)
+            if india_hit is not None:
+                session_id = context_map.get("session_id")
+                citation_label = (
+                    f"UniGuru India Knowledge Base · Q{india_hit['id']} ({india_hit['category']})"
+                )
+                response = self._build_router_contract_response(
+                    decision="answer",
+                    answer=india_hit["answer"],
+                    reason=f"Matched curated India KB Q{india_hit['id']} ({india_hit['match_type']}).",
+                    query_type=QueryRoutingType.KNOWLEDGE_QUERY,
+                    route=RouteTarget.ROUTE_UNIGURU,
+                    verification_status="VERIFIED",
+                    session_id=session_id,
+                    governance_allowed=True,
+                    governance_reason="Verified curated India Q&A exact match.",
+                )
+                response.pop("_resolved_route", None)
+                response.update(
+                    {
+                        "source_type": "india_qa_kb",
+                        "verified": True,
+                        "retrieved_evidence": True,
+                        "retrieval_performed": True,
+                        "confidence": india_hit["score"],
+                        "citations": [citation_label],
+                        "structured_citations": [
+                            {
+                                "source": f"india_qa_knowledge.json · Q{india_hit['id']}",
+                                "section": india_hit["category"],
+                                "heading_context": india_hit["question"],
+                            }
+                        ],
+                        "retrieved_chunks": [
+                            {
+                                "index": 1,
+                                "file": f"india_qa_knowledge.json (Q{india_hit['id']} · {india_hit['category']})",
+                                "score": india_hit["score"],
+                                "content": f"Question {india_hit['id']}: {india_hit['question']}\n\nAnswer: {india_hit['answer']}",
+                            }
+                        ],
+                        "routing": {
+                            "query_type": QueryRoutingType.KNOWLEDGE_QUERY.value,
+                            "route": RouteTarget.ROUTE_UNIGURU.value,
+                            "router_latency_ms": round((time.perf_counter() - started) * 1000, 3),
+                        },
+                    }
+                )
+                session_state["last_query"] = original_query
+                session_state["last_answer"] = india_hit["answer"]
+                self._save_session_memory(context_map, session_state)
+                self._log_route(
+                    query=original_query,
+                    intent="india_qa_kb",
+                    route=RouteTarget.ROUTE_UNIGURU.value,
+                    retrieval="performed",
+                    chunks=1,
+                    verification="VERIFIED",
+                    source_type="india_qa_kb",
+                    answer=india_hit["answer"],
+                )
+                return response
+
         if followup_intent.is_followup and (
             context_map.get("active_document_ids") or context_map.get("has_session_documents")
         ):
@@ -550,6 +637,12 @@ class ConversationRouter:
         if any(re.search(pattern, text) for pattern in _GENERAL_CHAT_PATTERNS):
             return QueryRoutingType.GENERAL_LLM_QUERY
         if any(re.search(pattern, text) for pattern in _CREATIVE_PATTERNS):
+            return QueryRoutingType.GENERAL_LLM_QUERY
+
+        if (
+            not self._requires_strict_verification(query)
+            and self._curated_faq_answer(query) is not None
+        ):
             return QueryRoutingType.GENERAL_LLM_QUERY
 
         upstream_type = classify_query(text)
@@ -893,6 +986,50 @@ class ConversationRouter:
         }
 
     @staticmethod
+    def _curated_faq_answer(query: str) -> Optional[str]:
+        lower = str(query or "").casefold().strip("?!. ")
+
+        if re.search(r"\bblack\s*hole\s+infiverse\b", lower):
+            return (
+                "BlackHole Infiverse is the brand name shown in the UniGuru app. "
+                "This project describes UniGuru as an AI learning companion for personal AI Gurus, "
+                "evidence-grounded document study with citations, and Sanskrit analysis. "
+                "The available project information does not verify BlackHole Infiverse's other products or company details."
+            )
+        if re.search(r"\bcapital of (?:the )?india\b", lower):
+            return "The capital of India is New Delhi."
+        if re.fullmatch(r"(?:where is|where's) india", lower):
+            return "India is in South Asia."
+        if lower in {
+            "india",
+            "about india",
+            "tell me about india",
+            "what is india",
+            "what is india known for",
+            "describe india",
+            "overview of india",
+            "give me an overview of india",
+            "give me a summary of india",
+            "official name of india",
+            "what is the official name of india",
+        }:
+            return (
+                "India, officially the Republic of India, is a country in South Asia. "
+                "New Delhi is its capital. It is a federal parliamentary democratic republic with "
+                "wide linguistic, cultural, and geographic diversity, including the Himalayas, "
+                "northern plains, the Deccan Plateau, and long coastlines."
+            )
+        if re.fullmatch(
+            r"(?:what is|what's|tell me about|about|describe|what does)\s+(?:uniguru|our ai)(?:\s+do)?",
+            lower,
+        ):
+            return (
+                "UniGuru is an AI learning companion with subject-focused AI Gurus, "
+                "document-grounded Q&A with citations, and tools for studying and Sanskrit analysis."
+            )
+        return None
+
+    @staticmethod
     def _build_local_demo_answer(query: str) -> str:
         text = str(query or "").strip()
         lower = text.lower().strip("?!. ")
@@ -919,6 +1056,10 @@ class ConversationRouter:
             a = str(int(first)) if first.is_integer() else str(first)
             b = str(int(second)) if second.is_integer() else str(second)
             return f"{a} {operator} {b} = **{rendered}**"
+
+        faq_answer = ConversationRouter._curated_faq_answer(query)
+        if faq_answer is not None:
+            return faq_answer
 
         if "pythagor" in lower:
             return (

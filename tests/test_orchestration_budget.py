@@ -163,6 +163,8 @@ def test_6_and_7_budget_bounds_sequential_calls_and_returns_controlled_timeout(m
 
     assert resp.debug_trace["qwen_calls"] <= 2
     assert resp.debug_trace["llm_fallback_used"] is True
+    assert resp.to_dict()["routing"]["llm_fallback_used"] is True
+    assert resp.to_dict()["routing"]["llm_provider"] == "deterministic_fallback"
     assert "offline or unavailable" in resp.answer.lower()
 
 
@@ -236,5 +238,7 @@ def test_11_concurrent_requests_isolate_fallback_state(monkeypatch: pytest.Monke
 
     assert resp_fail.debug_trace["llm_fallback_used"] is True
     assert resp_ok.debug_trace["llm_fallback_used"] is False
+    assert resp_fail.to_dict()["routing"]["llm_provider"] == "deterministic_fallback"
+    assert resp_ok.to_dict()["routing"]["llm_provider"] == "qwen"
     assert resp_ok.answer == "Success answer from Qwen."
     assert orch._last_synthesis_fallback is False

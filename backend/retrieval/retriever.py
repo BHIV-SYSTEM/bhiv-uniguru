@@ -290,7 +290,7 @@ class AdvancedRetriever:
             if term not in STOPWORDS
         }
 
-    def retrieve_multi(self, query: str) -> List[Dict[str, Any]]:
+    def retrieve_multi(self, query: str, include_dense: bool = True) -> List[Dict[str, Any]]:
         """Retrieve topic-supported documents and honor explicit source entities."""
         tokens = self._query_terms(query)
         if not tokens:
@@ -301,7 +301,11 @@ class AdvancedRetriever:
         query_forms = {token: self._token_forms(token) for token in tokens}
         document_rows = []
         dense_by_key: Dict[str, Dict[str, Any]] = {}
-        dense_candidates = _dense_search(query, top_k=30) if getattr(self, "path_map", None) else []
+        dense_candidates = (
+            _dense_search(query, top_k=30)
+            if include_dense and getattr(self, "path_map", None)
+            else []
+        )
         for chunk in dense_candidates:
             source_path = str(chunk.get("source") or chunk.get("file_name") or "").replace("\\", "/")
             chunk_tokens = set(self._tokens(chunk.get("text", "")))

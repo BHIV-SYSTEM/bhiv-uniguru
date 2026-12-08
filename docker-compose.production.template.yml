@@ -20,6 +20,9 @@ services:
       UNIGURU_PORT: "8000"
       UNIGURU_WORKERS: "1"
       PYTHONPATH: "/app/backend"
+      UNIGURU_ENVIRONMENT: "production"
+      UNIGURU_CORS_ORIGINS: "${UNIGURU_CORS_ORIGINS:-https://uni-guru.vercel.app}"
+      UNIGURU_LLM_URL: ${UNIGURU_LLM_URL:-http://uniguru-inference-gateway:8001/v1/chat/completions}
 
     expose:
       - "8000"

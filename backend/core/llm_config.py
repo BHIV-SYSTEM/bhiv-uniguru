@@ -52,6 +52,21 @@ def is_obsolete_ollama_url(url: str) -> bool:
     return False
 
 
+def is_loopback_qwen_url(url: str) -> bool:
+    """Return True for local Qwen endpoints that resolve to the API container in production."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return False
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower().rstrip("/")
+    return (
+        host in _OBSOLETE_OLLAMA_HOSTS
+        and parsed.port == 8001
+        and path in {"/generate", "/api/generate", "/chat/completions", "/v1/chat/completions"}
+    )
+
+
 def _is_gateway_url(url: str) -> bool:
     parsed = urlparse((url or "").strip())
     host = (parsed.hostname or "").lower()
@@ -81,8 +96,8 @@ def resolve_llm_endpoint_config(
     Resolve LLM URL, model, Bearer API key, and timeout safely.
 
     When INFERENCE_GATEWAY_API_KEY is present or UNIGURU_ENVIRONMENT=production,
-    obsolete localhost:11434 /api/generate URLs and llama2/llama3 model names are
-    overridden to the internal inference gateway and Qwen model.
+    obsolete local Ollama URLs, loopback Qwen URLs, and llama2/llama3 model names
+    are overridden to the internal inference gateway and Qwen model.
     In local development (no gateway key and non-production env), explicit
     localhost Ollama URLs continue to work as configured.
     """
@@ -100,10 +115,14 @@ def resolve_llm_endpoint_config(
     )
 
     obsolete_url_overridden = False
-    if prefer_gateway and (not raw_url or is_obsolete_ollama_url(raw_url)):
+    if prefer_gateway and (
+        not raw_url
+        or is_obsolete_ollama_url(raw_url)
+        or is_loopback_qwen_url(raw_url)
+    ):
         if raw_url:
             logger.warning(
-                "Obsolete Ollama LLM URL detected in gateway/production environment; routing to %s",
+                "Local-only LLM URL detected in gateway/production environment; routing to %s",
                 gateway_url,
             )
             obsolete_url_overridden = True

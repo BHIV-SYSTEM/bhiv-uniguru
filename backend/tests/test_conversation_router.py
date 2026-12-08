@@ -1,4 +1,4 @@
-from router.conversation_router import ConversationRouter
+from router.conversation_router import ConversationRouter, QueryRoutingType
 
 
 class StubKnowledgeService:
@@ -40,6 +40,28 @@ def test_introduction_name_is_retained_only_in_its_session_scope():
     assert "Vijay" in introduction["answer"]
     assert "Vijay" in followup["answer"]
     assert "Vijay" not in other_user["answer"]
+
+
+def test_first_person_name_introduction_and_name_recall_are_deterministic():
+    router = ConversationRouter(uniguru_service=StubKnowledgeService())
+    router._request_llm = lambda **_: {
+        "answer": "LLM should not run for a name query.",
+        "reason": "test stub",
+        "governance_reason": "test stub",
+    }
+    user_a = {"session_id": "first-person-name", "caller": "user-a"}
+
+    introduction = router.route_query("I am Vijay", user_a)
+    recall = router.route_query("What is my name?", user_a)
+    other_user = router.route_query(
+        "What is my name?",
+        {"session_id": "first-person-name", "caller": "user-b"},
+    )
+
+    assert introduction["answer"] == "Hi Vijay! Nice to meet you. How can I help you?"
+    assert introduction["source_type"] == "conversation"
+    assert recall["answer"] == "Your name is Vijay."
+    assert other_user["answer"] == "You haven't told me your name yet."
 
 
 def test_followup_reuses_previous_knowledge_topic():
@@ -181,6 +203,58 @@ def test_general_knowledge_demo_answers_cover_common_queries():
     for query, expected in examples.items():
         answer = ConversationRouter._build_local_demo_answer(query)
         assert expected.casefold() in answer.casefold()
+
+
+def test_local_demo_fallback_answers_india_and_uniguru_faqs():
+    examples = {
+        "Tell me about India": "South Asia",
+        "What is the capital of India?": "New Delhi",
+        "Where is India?": "South Asia",
+        "What is BlackHole Infiverse?": "brand name shown in the UniGuru app",
+        "What does UniGuru do?": "document-grounded Q&A",
+    }
+
+    for query, expected in examples.items():
+        answer = ConversationRouter._build_local_demo_answer(query)
+        assert expected.casefold() in answer.casefold()
+
+
+def test_curated_faqs_use_ai_route_without_bypassing_document_context():
+    router = ConversationRouter(uniguru_service=StubKnowledgeService())
+
+    for query in (
+        "Tell me about India",
+        "What is the capital of India?",
+        "Where is India?",
+        "What is BlackHole Infiverse?",
+        "What does UniGuru do?",
+    ):
+        assert router.classify(query) == QueryRoutingType.GENERAL_LLM_QUERY
+
+    assert router.classify(
+        "What is the capital of India?",
+        {"active_document_ids": ["doc-1"]},
+    ) == QueryRoutingType.KNOWLEDGE_QUERY
+    assert router.classify(
+        "According to the uploaded document, what is the capital of India?"
+    ) == QueryRoutingType.KNOWLEDGE_QUERY
+
+
+def test_configured_ai_answer_is_preserved_instead_of_local_faq_fallback():
+    router = ConversationRouter(uniguru_service=StubKnowledgeService())
+    router._request_llm = lambda **_: {
+        "answer": "The configured AI model answered this India question.",
+        "reason": "test model response",
+        "governance_reason": "test model response",
+    }
+
+    response = router._build_llm_response(
+        query="Tell me about India",
+        query_type=QueryRoutingType.GENERAL_LLM_QUERY,
+        session_id=None,
+    )
+
+    assert response["answer"] == "The configured AI model answered this India question."
 
 
 def test_explicit_absent_from_kb_query_does_not_retrieve_unrelated_chunks():

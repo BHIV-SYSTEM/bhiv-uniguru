@@ -18,6 +18,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, Optional
 
+from pymongo import ReturnDocument
 from pymongo.database import Database
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
@@ -29,6 +30,8 @@ _COMMON_WEAK_PASSWORDS = {
     "1234567890", "password123", "password1234", "qwerty12345", "1111111111",
     "admin12345", "letmein1234", "welcome1234", "iloveyou123", "abc1234567",
 }
+_PASSWORD_RESET_TOKEN_TTL = timedelta(minutes=30)
+_PASSWORD_RESET_RESEND_COOLDOWN = timedelta(minutes=1)
 
 
 def _min_password_length() -> int:
@@ -101,6 +104,9 @@ class LocalAuthService:
                     )
                     database["users"].create_index("email", unique=True)
                     database["sessions"].create_index("user_id")
+                    database["password_reset_tokens"].create_index(
+                        "expires_at", expireAfterSeconds=0
+                    )
 
                     if self._legacy_db_path is not None and self._legacy_db_path.is_file():
                         self._migrate_legacy_data(database, self._legacy_db_path)
@@ -130,9 +136,17 @@ class LocalAuthService:
                     name TEXT NOT NULL,
                     password_hash TEXT,
                     created_at TEXT NOT NULL,
-                    is_active INTEGER NOT NULL DEFAULT 1
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    password_reset_requested_at TEXT
                 )"""
             )
+            user_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(users)")
+            }
+            if "password_reset_requested_at" not in user_columns:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN password_reset_requested_at TEXT"
+                )
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS sessions (
                     token TEXT PRIMARY KEY,
@@ -603,47 +617,101 @@ class LocalAuthService:
         self._ensure_ready()
 
         now = datetime.now(timezone.utc)
-        expires_at = now.timestamp() + 30 * 60
+        expires_at = now + _PASSWORD_RESET_TOKEN_TTL
         token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        cooldown_cutoff = now - _PASSWORD_RESET_RESEND_COOLDOWN
 
         if self._use_mongo and self._database is not None:
-            user = self._database["users"].find_one(
-                {"email": norm_email, "is_active": True},
-                {"_id": 1},
+            user = self._database["users"].find_one_and_update(
+                {
+                    "email": norm_email,
+                    "is_active": True,
+                    "$or": [
+                        {"password_reset_requested_at": {"$exists": False}},
+                        {"password_reset_requested_at": {"$lte": cooldown_cutoff}},
+                    ],
+                },
+                {"$set": {"password_reset_requested_at": now}},
+                projection={"_id": 1},
+                return_document=ReturnDocument.AFTER,
             )
             if not user:
                 return None
 
+            self._database["password_reset_tokens"].delete_many(
+                {"user_id": user["_id"]}
+            )
             self._database["password_reset_tokens"].insert_one({
                 "_id": token_hash,
                 "user_id": user["_id"],
                 "created_at": now,
-                "expires_at": datetime.fromtimestamp(expires_at, timezone.utc),
+                "expires_at": expires_at,
             })
         else:
-            expiry = datetime.fromtimestamp(
-                expires_at, timezone.utc
-            ).isoformat()
-
             with self._connect_sqlite() as conn:
+                conn.execute("BEGIN IMMEDIATE")
                 user = conn.execute(
-                    "SELECT id FROM users WHERE email = ? AND is_active = 1",
+                    """SELECT id, password_reset_requested_at FROM users
+                       WHERE email = ? AND is_active = 1""",
                     (norm_email,),
                 ).fetchone()
 
                 if not user:
+                    conn.rollback()
                     return None
 
+                last_requested_at = user["password_reset_requested_at"]
+                if last_requested_at:
+                    last_requested = datetime.fromisoformat(last_requested_at)
+                    if last_requested.tzinfo is None:
+                        last_requested = last_requested.replace(tzinfo=timezone.utc)
+                    if last_requested > cooldown_cutoff:
+                        conn.rollback()
+                        return None
+
+                conn.execute(
+                    "UPDATE users SET password_reset_requested_at = ? WHERE id = ?",
+                    (now.isoformat(), user["id"]),
+                )
+                conn.execute(
+                    "DELETE FROM password_reset_tokens WHERE user_id = ?",
+                    (user["id"],),
+                )
                 conn.execute(
                     """INSERT INTO password_reset_tokens
                        (token_hash, user_id, expires_at, created_at)
                        VALUES (?, ?, ?, ?)""",
-                    (token_hash, user["id"], expiry, now.isoformat()),
+                    (
+                        token_hash,
+                        user["id"],
+                        expires_at.isoformat(),
+                        now.isoformat(),
+                    ),
                 )
                 conn.commit()
 
         return token
+
+    def delete_password_reset_token(self, token_hash: str) -> bool:
+        """Delete a reset token by its stored hash after an email delivery failure."""
+        if not token_hash:
+            return False
+
+        self._ensure_ready()
+        if self._use_mongo and self._database is not None:
+            result = self._database["password_reset_tokens"].delete_one(
+                {"_id": token_hash}
+            )
+            return result.deleted_count == 1
+
+        with self._connect_sqlite() as conn:
+            result = conn.execute(
+                "DELETE FROM password_reset_tokens WHERE token_hash = ?",
+                (token_hash,),
+            )
+            conn.commit()
+            return result.rowcount == 1
 
     def reset_password(self, token: str, new_password: str) -> bool:
         """Consume a valid reset token and update the user's password."""

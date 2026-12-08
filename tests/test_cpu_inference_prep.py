@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
 from backend.intelligence.central_orchestrator import CentralOrchestrator
@@ -38,6 +39,27 @@ def test_orchestrator_env_precedence(monkeypatch):
     monkeypatch.delenv("LOCAL_LLM_URL")
     orch3 = CentralOrchestrator()
     assert orch3.llm_url == "http://legacy-endpoint:8001/generate"
+
+
+def test_production_overrides_loopback_qwen_endpoint(monkeypatch):
+    monkeypatch.setenv("UNIGURU_ENVIRONMENT", "production")
+    monkeypatch.setenv("UNIGURU_LLM_URL", "http://127.0.0.1:8001/generate")
+    monkeypatch.delenv("UNIGURU_INFERENCE_GATEWAY_URL", raising=False)
+
+    orch = CentralOrchestrator()
+
+    assert orch.llm_url == "http://uniguru-inference-gateway:8001/v1/chat/completions"
+
+
+def test_local_development_keeps_loopback_qwen_endpoint(monkeypatch):
+    monkeypatch.setenv("UNIGURU_ENVIRONMENT", "development")
+    monkeypatch.delenv("INFERENCE_GATEWAY_API_KEY", raising=False)
+    monkeypatch.delenv("UNIGURU_LLM_API_KEY", raising=False)
+    monkeypatch.setenv("UNIGURU_LLM_URL", "http://127.0.0.1:8001/generate")
+
+    orch = CentralOrchestrator()
+
+    assert orch.llm_url == "http://127.0.0.1:8001/generate"
 
 
 def test_orchestrator_invalid_url_fallback(monkeypatch):
@@ -83,6 +105,56 @@ def test_orchestrator_custom_response_compatibility():
 
     assert out == "Custom endpoint answer."
     assert post_mock.call_args.kwargs["json"]["query"] == "Hi"
+    assert orch.get_inference_health()["available"] is True
+
+
+def test_orchestrator_connection_error_uses_fallback_and_marks_qwen_unavailable():
+    orch = CentralOrchestrator(llm_url="http://uniguru-inference-gateway:8001/v1/chat/completions")
+    orch.max_retries = 0
+
+    with patch(
+        "backend.intelligence.central_orchestrator.requests.post",
+        side_effect=requests.ConnectionError("connection refused"),
+    ):
+        answer = orch._call_qwen(
+            [{"role": "user", "content": "Explain gravity"}],
+            query="Explain gravity",
+        )
+
+    assert answer
+    assert orch._last_synthesis_fallback is True
+    assert orch.get_inference_health()["status"] == "unavailable"
+    assert orch.get_inference_health()["available"] is False
+    assert orch.get_llm_metrics()["qwen_success"] == 0
+    assert orch.get_llm_metrics()["fallback_activations"] == 1
+
+
+def test_orchestrator_startup_health_probe_uses_model_readiness():
+    orch = CentralOrchestrator(llm_url="http://uniguru-inference-gateway:8001/v1/chat/completions")
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {"status": "ok", "inference_ready": True}
+
+    with patch("backend.intelligence.central_orchestrator.requests.get", return_value=response) as get_mock:
+        health = orch.check_inference_health()
+
+    assert get_mock.call_args.args[0] == "http://uniguru-inference-gateway:8001/health"
+    assert health["status"] == "ready"
+    assert health["available"] is True
+
+
+def test_orchestrator_startup_health_probe_reports_connection_failure():
+    orch = CentralOrchestrator(llm_url="http://uniguru-inference-gateway:8001/v1/chat/completions")
+
+    with patch(
+        "backend.intelligence.central_orchestrator.requests.get",
+        side_effect=requests.ConnectionError("connection refused"),
+    ):
+        health = orch.check_inference_health()
+
+    assert health["status"] == "unavailable"
+    assert health["available"] is False
+    assert health["error"] == "ConnectionError"
 
 
 def test_orchestrator_retry_and_fallback_observability():
