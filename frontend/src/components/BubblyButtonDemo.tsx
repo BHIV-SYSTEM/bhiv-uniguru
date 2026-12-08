@@ -1,135 +1,119 @@
-import React from 'react';
-import BubblyButton from './BubblyButton';
-import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faHeart, faDownload, faTrash, faExclamationTriangle, faCheck } from '@fortawesome/free-solid-svg-icons';
+import React from "react";
+import { useNavigate } from "react-router-dom";
+import { ArrowLeft, Check, Download, Heart, Trash2, AlertTriangle } from "lucide-react";
+import BubblyButton from "./BubblyButton";
 
 const BubblyButtonDemo: React.FC = () => {
+  const navigate = useNavigate();
+
   return (
-    <div className="relative">
-      {/* Demo Container */}
-      <div className="relative z-10 max-w-4xl mx-auto">
-        <h1 className="text-4xl font-bold text-white text-center mb-8">
-          Bubbly Button Showcase
-        </h1>
-        
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-          
-          {/* Primary Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Primary</h3>
-            <div className="space-y-4">
-              <BubblyButton variant="primary">
-                Click Me!
-              </BubblyButton>
-              <BubblyButton variant="primary" className="w-full">
-                Full Width
-              </BubblyButton>
-              <BubblyButton variant="primary">
-                <FontAwesomeIcon icon={faHeart} className="mr-2" />
-                With Icon
-              </BubblyButton>
-            </div>
-          </div>
+    <main className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 pt-24 pb-20">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
+            Button Component Showcase
+          </h1>
+          <p className="mt-1 text-sm text-ink-secondary">
+            Interactive states and accessible variants aligned with the UniGuru theme.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate("/")}
+          className="inline-flex items-center gap-2 self-start rounded-xl border border-line-subtle bg-surface px-4 py-2 text-sm font-medium text-ink hover:bg-surface-muted transition-colors"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back Home</span>
+        </button>
+      </div>
 
-          {/* Secondary Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Secondary</h3>
-            <div className="space-y-4">
-              <BubblyButton variant="secondary">
-                Sign Up
-              </BubblyButton>
-              <BubblyButton variant="secondary" className="w-full">
-                Get Started
-              </BubblyButton>
-              <BubblyButton variant="secondary">
-                <FontAwesomeIcon icon={faDownload} className="mr-2" />
-                Download
-              </BubblyButton>
-            </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="rounded-2xl border border-line-subtle bg-surface p-6 shadow-saas-sm">
+          <h2 className="text-base font-semibold text-ink mb-4">Primary</h2>
+          <div className="space-y-3">
+            <BubblyButton variant="primary">Click Me</BubblyButton>
+            <BubblyButton variant="primary" className="w-full">
+              Full Width
+            </BubblyButton>
+            <BubblyButton variant="primary">
+              <Heart className="w-4 h-4 mr-2 inline" />
+              With Icon
+            </BubblyButton>
           </div>
-
-          {/* Success Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Success</h3>
-            <div className="space-y-4">
-              <BubblyButton variant="success">
-                Save Changes
-              </BubblyButton>
-              <BubblyButton variant="success" className="w-full">
-                Complete
-              </BubblyButton>
-              <BubblyButton variant="success">
-                <FontAwesomeIcon icon={faCheck} className="mr-2" />
-                Confirm
-              </BubblyButton>
-            </div>
-          </div>
-
-          {/* Warning Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Warning</h3>
-            <div className="space-y-4">
-              <BubblyButton variant="warning">
-                Proceed
-              </BubblyButton>
-              <BubblyButton variant="warning" className="w-full">
-                Update Now
-              </BubblyButton>
-              <BubblyButton variant="warning">
-                <FontAwesomeIcon icon={faExclamationTriangle} className="mr-2" />
-                Warning
-              </BubblyButton>
-            </div>
-          </div>
-
-          {/* Danger Variant */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Danger</h3>
-            <div className="space-y-4">
-              <BubblyButton variant="danger">
-                Delete
-              </BubblyButton>
-              <BubblyButton variant="danger" className="w-full">
-                Remove All
-              </BubblyButton>
-              <BubblyButton variant="danger">
-                <FontAwesomeIcon icon={faTrash} className="mr-2" />
-                Delete Forever
-              </BubblyButton>
-            </div>
-          </div>
-
-          {/* Disabled States */}
-          <div className="bg-gray-800 p-6 rounded-lg">
-            <h3 className="text-xl font-semibold text-white mb-4">Disabled</h3>
-            <div className="space-y-4">
-              <BubblyButton variant="primary" disabled>
-                Disabled Primary
-              </BubblyButton>
-              <BubblyButton variant="secondary" disabled>
-                Disabled Secondary
-              </BubblyButton>
-              <BubblyButton variant="success" disabled>
-                Disabled Success
-              </BubblyButton>
-            </div>
-          </div>
-
         </div>
 
-        <div className="mt-12 text-center">
-          <p className="text-gray-400 text-lg mb-4">
-            ✨ Click any button to see tiny star-like bubbles sparkle!
-          </p>
-          <p className="text-gray-500 text-sm mb-2">
-            🌟 Features: Subtle hover effects, tiny star bubbles (2-6px), and smooth GSAP animations
-          </p>
-          <p className="text-gray-500 text-sm">
-            Inspired by the CodePen: https://codepen.io/nourabusoud/pen/ypZzMM
-          </p>
+        <div className="rounded-2xl border border-line-subtle bg-surface p-6 shadow-saas-sm">
+          <h2 className="text-base font-semibold text-ink mb-4">Secondary</h2>
+          <div className="space-y-3">
+            <BubblyButton variant="secondary">Sign Up</BubblyButton>
+            <BubblyButton variant="secondary" className="w-full">
+              Get Started
+            </BubblyButton>
+            <BubblyButton variant="secondary">
+              <Download className="w-4 h-4 mr-2 inline" />
+              Download
+            </BubblyButton>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-line-subtle bg-surface p-6 shadow-saas-sm">
+          <h2 className="text-base font-semibold text-ink mb-4">Success</h2>
+          <div className="space-y-3">
+            <BubblyButton variant="success">Save Changes</BubblyButton>
+            <BubblyButton variant="success" className="w-full">
+              Complete
+            </BubblyButton>
+            <BubblyButton variant="success">
+              <Check className="w-4 h-4 mr-2 inline" />
+              Confirm
+            </BubblyButton>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-line-subtle bg-surface p-6 shadow-saas-sm">
+          <h2 className="text-base font-semibold text-ink mb-4">Warning</h2>
+          <div className="space-y-3">
+            <BubblyButton variant="warning">Proceed</BubblyButton>
+            <BubblyButton variant="warning" className="w-full">
+              Update Now
+            </BubblyButton>
+            <BubblyButton variant="warning">
+              <AlertTriangle className="w-4 h-4 mr-2 inline" />
+              Warning
+            </BubblyButton>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-line-subtle bg-surface p-6 shadow-saas-sm">
+          <h2 className="text-base font-semibold text-ink mb-4">Danger</h2>
+          <div className="space-y-3">
+            <BubblyButton variant="danger">Delete</BubblyButton>
+            <BubblyButton variant="danger" className="w-full">
+              Remove All
+            </BubblyButton>
+            <BubblyButton variant="danger">
+              <Trash2 className="w-4 h-4 mr-2 inline" />
+              Delete Forever
+            </BubblyButton>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-line-subtle bg-surface p-6 shadow-saas-sm">
+          <h2 className="text-base font-semibold text-ink mb-4">Disabled</h2>
+          <div className="space-y-3">
+            <BubblyButton variant="primary" disabled>
+              Disabled Primary
+            </BubblyButton>
+            <BubblyButton variant="secondary" disabled>
+              Disabled Secondary
+            </BubblyButton>
+            <BubblyButton variant="success" disabled>
+              Disabled Success
+            </BubblyButton>
+          </div>
         </div>
       </div>
-    </div>
+    </main>
   );
 };
 

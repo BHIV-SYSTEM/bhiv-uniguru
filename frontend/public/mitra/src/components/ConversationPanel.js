@@ -59,6 +59,30 @@ export class ConversationPanel {
     // Load existing history on creation
     this.renderHistory();
 
+    // Delegated click handler for code block copy buttons
+    this.element.addEventListener('click', (e) => {
+      const copyBtn = e.target.closest?.('.mitra-copy-code-btn');
+      if (!copyBtn) return;
+      e.stopPropagation();
+      const wrapper = copyBtn.closest('.mitra-code-block');
+      const codeEl = wrapper?.querySelector('code');
+      const rawCode = codeEl?.textContent || '';
+      if (!rawCode) return;
+      const markCopied = () => {
+        copyBtn.textContent = 'Copied';
+        copyBtn.classList.add('copied');
+        setTimeout(() => {
+          copyBtn.textContent = 'Copy';
+          copyBtn.classList.remove('copied');
+        }, 1800);
+      };
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(rawCode).then(markCopied).catch(markCopied);
+      } else {
+        markCopied();
+      }
+    });
+
     if (typeof window !== 'undefined') {
       window.addEventListener('mitra:user-bubble-color-changed', (e) => {
         const color = e.detail?.color || (typeof localStorage !== 'undefined' && localStorage.getItem('mitra_user_bubble_color')) || '';
@@ -1996,37 +2020,170 @@ export class ConversationPanel {
     this.scrollToBottom();
   }
 
+  highlightCodeSafe(escapedCode, language) {
+    // Escaped code already has &, <, >, ", ' encoded; highlight keywords, strings, comments, numbers safely
+    const lang = (language || '').toLowerCase();
+    const tokens = [];
+    const stash = (html) => {
+      const idx = tokens.length;
+      tokens.push(html);
+      return `\u0000HL${idx}\u0000`;
+    };
+
+    let out = escapedCode;
+
+    // Comments (//..., /*...*/, #...)
+    out = out.replace(/(\/\/[^\n]*|\/\*[\s\S]*?\*\/)/g, (m) => stash(`<span class="mitra-hl-comment">${m}</span>`));
+    if (['py', 'python', 'bash', 'sh', 'yaml', 'yml', 'toml'].includes(lang)) {
+      out = out.replace(/(^|\s)(#[^\n]*)/gm, (_m, pre, c) => `${pre}${stash(`<span class="mitra-hl-comment">${c}</span>`)}`);
+    }
+
+    // Strings (&quot;...&quot;, &#039;...&#039;, `...`)
+    out = out.replace(/(&quot;(?:\\.|(?!&quot;)[^\\\n])*&quot;|&#039;(?:\\.|(?!&#039;)[^\\\n])*&#039;|`[^`\n]*`)/g, (m) =>
+      stash(`<span class="mitra-hl-string">${m}</span>`)
+    );
+
+    // Keywords
+    const kwRegex = /\b(async|await|break|case|catch|class|const|continue|def|default|delete|elif|else|enum|export|extends|false|finally|for|from|function|if|import|in|interface|is|lambda|let|new|None|null|pass|raise|return|self|static|struct|switch|this|throw|true|True|False|try|type|typeof|undefined|var|void|while|with|yield)\b/g;
+    out = out.replace(kwRegex, '<span class="mitra-hl-keyword">$1</span>');
+
+    // Numbers
+    out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="mitra-hl-number">$1</span>');
+
+    // Restore stashed comments and strings
+    out = out.replace(/\u0000HL(\d+)\u0000/g, (_m, i) => tokens[Number(i)] || '');
+    return out;
+  }
+
+  formatInlineMarkdown(escapedLine) {
+    const inlineCodeTokens = [];
+    let out = escapedLine.replace(/`([^`\n]+)`/g, (_m, code) => {
+      const idx = inlineCodeTokens.length;
+      inlineCodeTokens.push(`<code class="mitra-inline-code">${code}</code>`);
+      return `\u0000IC${idx}\u0000`;
+    });
+
+    // Markdown links [text](https://...)
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, url) => {
+      return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="mitra-md-link">${label}</a>`;
+    });
+
+    // Bold & Italic
+    out = out.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+
+    out = out.replace(/\u0000IC(\d+)\u0000/g, (_m, i) => inlineCodeTokens[Number(i)] || '');
+    return out;
+  }
+
   formatMarkdown(text) {
     if (!text) return '';
-    let formatted = this.escapeHtml(text);
+    const normalized = String(text).replace(/\r\n/g, '\n');
 
-    // Headers: ## Heading -> <strong> styled header
-    formatted = formatted.replace(/^###\s+(.+)$/gm, '<div style="font-size:12px;font-weight:700;color:#a29bfe;margin:10px 0 4px 0;text-transform:uppercase;letter-spacing:0.5px;">$1</div>');
-    formatted = formatted.replace(/^##\s+(.+)$/gm, '<div style="font-size:13px;font-weight:700;color:#e4e4e7;margin:12px 0 6px 0;border-bottom:1px solid rgba(255,255,255,0.1);padding-bottom:4px;">$1</div>');
-    formatted = formatted.replace(/^#\s+(.+)$/gm, '<div style="font-size:14px;font-weight:700;color:#fff;margin:12px 0 6px 0;">$1</div>');
+    // 1. Extract fenced code blocks BEFORE any inline formatting so newlines & syntax are preserved
+    const codeBlocks = [];
+    const withPlaceholders = normalized.replace(/```([a-zA-Z0-9_+\-#.]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
+      const idx = codeBlocks.length;
+      const cleanLang = (lang || 'text').trim() || 'text';
+      const trimmedCode = code.replace(/\n$/, '');
+      const escaped = this.escapeHtml(trimmedCode);
+      const highlighted = this.highlightCodeSafe(escaped, cleanLang);
+      codeBlocks.push(
+        `<div class="mitra-code-block">` +
+          `<div class="mitra-code-header">` +
+            `<span class="mitra-code-lang">${this.escapeHtml(cleanLang)}</span>` +
+            `<button type="button" class="mitra-copy-code-btn" aria-label="Copy code">Copy</button>` +
+          `</div>` +
+          `<pre class="mitra-code-pre"><code>${highlighted}</code></pre>` +
+        `</div>`
+      );
+      return `\n\u0000CB${idx}\u0000\n`;
+    });
 
-    // Bold: **text**
-    formatted = formatted.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+    // 2. Process line-by-line into semantic blocks
+    const lines = withPlaceholders.split('\n');
+    const htmlParts = [];
+    let listBuffer = [];
+    let listType = null;
 
-    // Italic: *text* (but not bullet points)
-    formatted = formatted.replace(/(?<!\n)\*(?!\s)(.+?)(?<!\s)\*(?!\*)/g, '<em>$1</em>');
+    const flushList = () => {
+      if (listBuffer.length === 0) return;
+      const tag = listType === 'ol' ? 'ol' : 'ul';
+      htmlParts.push(`<${tag} class="mitra-md-list">${listBuffer.join('')}</${tag}>`);
+      listBuffer = [];
+      listType = null;
+    };
 
-    // Bullet points: lines starting with *, -, \t* or \t-
-    formatted = formatted.replace(/^[\t ]*[\*\-]\s+(.+)$/gm, '<div style="margin:3px 0;padding-left:16px;display:flex;gap:6px;"><span style="color:#6c5ce7;flex-shrink:0;">•</span><span>$1</span></div>');
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
 
-    // Numbered lists: 1. item
-    formatted = formatted.replace(/^(\d+)\.\s+(.+)$/gm, '<div style="margin:3px 0;padding-left:16px;display:flex;gap:6px;"><span style="color:#6c5ce7;font-weight:700;flex-shrink:0;min-width:16px;">$1.</span><span>$2</span></div>');
+      // Code block placeholder
+      const cbMatch = /^\u0000CB(\d+)\u0000$/.exec(trimmed);
+      if (cbMatch) {
+        flushList();
+        htmlParts.push(codeBlocks[Number(cbMatch[1])] || '');
+        continue;
+      }
 
-    // Horizontal rule
-    formatted = formatted.replace(/^---+$/gm, '<hr style="border:none;border-top:1px solid rgba(255,255,255,0.1);margin:8px 0;">');
+      if (!trimmed) {
+        flushList();
+        continue;
+      }
 
-    // Inline code
-    formatted = formatted.replace(/`([^`]+)`/g, '<code style="background:rgba(255,255,255,0.1);padding:2px 4px;border-radius:4px;font-family:monospace;">$1</code>');
+      // Horizontal rule
+      if (/^---+$/.test(trimmed)) {
+        flushList();
+        htmlParts.push('<hr class="mitra-md-hr" />');
+        continue;
+      }
 
-    // Line breaks (preserve \n as <br> for sections not already converted to divs)
-    formatted = formatted.replace(/\n/g, '<br>');
+      // Headings
+      const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (hMatch) {
+        flushList();
+        const level = hMatch[1].length;
+        htmlParts.push(
+          `<div class="mitra-md-h mitra-md-h${level}">${this.formatInlineMarkdown(this.escapeHtml(hMatch[2]))}</div>`
+        );
+        continue;
+      }
 
-    return formatted;
+      // Blockquote
+      const bqMatch = /^>\s?(.*)$/.exec(trimmed);
+      if (bqMatch) {
+        flushList();
+        htmlParts.push(
+          `<blockquote class="mitra-md-quote">${this.formatInlineMarkdown(this.escapeHtml(bqMatch[1]))}</blockquote>`
+        );
+        continue;
+      }
+
+      // Unordered list
+      const ulMatch = /^[-*•]\s+(.+)$/.exec(trimmed);
+      if (ulMatch) {
+        if (listType && listType !== 'ul') flushList();
+        listType = 'ul';
+        listBuffer.push(`<li>${this.formatInlineMarkdown(this.escapeHtml(ulMatch[1]))}</li>`);
+        continue;
+      }
+
+      // Ordered list
+      const olMatch = /^(\d+)\.\s+(.+)$/.exec(trimmed);
+      if (olMatch) {
+        if (listType && listType !== 'ol') flushList();
+        listType = 'ol';
+        listBuffer.push(`<li>${this.formatInlineMarkdown(this.escapeHtml(olMatch[2]))}</li>`);
+        continue;
+      }
+
+      // Regular paragraph line
+      flushList();
+      htmlParts.push(`<p class="mitra-md-p">${this.formatInlineMarkdown(this.escapeHtml(line))}</p>`);
+    }
+
+    flushList();
+    return htmlParts.join('');
   }
 
   scrollToBottom(smooth = true, force = false) {

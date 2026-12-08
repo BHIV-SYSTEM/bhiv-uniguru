@@ -56,8 +56,10 @@ export class WhatsAppModal {
 
   open() {
     this.element.style.display = 'flex';
-    whatsAppClient.connect();
-    whatsAppClient.syncStatus();
+    if (whatsAppClient.isConfigured?.()) {
+      whatsAppClient.connect();
+      whatsAppClient.syncStatus();
+    }
     this.updateStateView(whatsAppClient.getState());
   }
 
@@ -114,7 +116,7 @@ export class WhatsAppModal {
 
         <!-- Footer / Microservice Indicator -->
         <div style="display:flex; align-items:center; justify-content:space-between; border-top:1px solid rgba(255,255,255,0.06); padding-top:12px; font-size:11px; color:rgba(255,255,255,0.4);">
-          <div>Microservice: <span style="color:#00e676; font-family:monospace;">http://localhost:5001</span> (LocalAuth &amp; Socket.IO)</div>
+          <div>Microservice: <span id="wa-microservice-url" style="color:#00e676; font-family:monospace;">${whatsAppClient.isConfigured?.() ? whatsAppClient.getServiceUrl() : 'Not configured (polling disabled)'}</span></div>
           <div>MITRA Automation Surface</div>
         </div>
       </div>
@@ -311,6 +313,17 @@ export class WhatsAppModal {
 
   // ── 1. UNCONNECTED VIEW (DUAL AUTH TABS: QR + PHONE PAIRING CODE) ──
   renderUnconnectedView(container, state) {
+    if (state.status === 'DISABLED' || (whatsAppClient.isConfigured && !whatsAppClient.isConfigured())) {
+      container.innerHTML = `
+        <div style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.1); border-radius:14px; padding:22px; text-align:center;">
+          <div style="font-size:15px; font-weight:700; color:#f4f4f5; margin-bottom:6px;">WhatsApp Web Bridge Not Configured</div>
+          <p style="font-size:12.5px; color:rgba(255,255,255,0.65); line-height:1.5; margin:0;">
+            Background WhatsApp/Socket.IO polling is disabled because no WhatsApp Web microservice URL (<code style="color:#c4b5fd;">VITE_WHATSAPP_SERVICE_URL</code>) is configured in this environment. You can still use Telegram above or configure a service endpoint.
+          </p>
+        </div>
+      `;
+      return;
+    }
     const isQr = this.activeAuthTab === 'qr';
 
     container.innerHTML = `

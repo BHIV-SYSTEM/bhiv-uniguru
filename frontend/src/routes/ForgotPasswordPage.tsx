@@ -1,15 +1,12 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
-import StarsCanvas from "../components/StarBackground";
-// import Navbar from "../components/Navbar";
 import toast from "react-hot-toast";
 import axios from "axios";
-import BHI from "../assets/blackhole-logo.png";
+import { CheckCircle2, Mail } from "lucide-react";
 import AuthCard from "../components/AuthCard";
 import AuthInput from "../components/AuthInput";
 import AuthButton from "../components/AuthButton";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faCheckCircle } from "@fortawesome/free-solid-svg-icons";
+import { AuthLayout } from "../components/auth/AuthLayout";
 
 const ForgotPasswordPage: React.FC = () => {
   const [email, setEmail] = useState("");
@@ -17,9 +14,9 @@ const ForgotPasswordPage: React.FC = () => {
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
-  const validateEmail = (email: string): boolean => {
+  const validateEmail = (value: string): boolean => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    return emailRegex.test(email);
+    return emailRegex.test(value);
   };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -41,18 +38,20 @@ const ForgotPasswordPage: React.FC = () => {
     try {
       toast.loading("Sending reset email...", { id: "forgot-password" });
 
-      await axios.post("/api/v1/user/forgot-password", {
+      await axios.post("/user/forgot-password", {
         email,
       });
 
-      toast.success("Password reset email sent! Check your inbox.", {
-        id: "forgot-password"
+      toast.success("If an account exists, password reset instructions will be sent.", {
+        id: "forgot-password",
       });
       setIsSubmitted(true);
-    } catch (error: any) {
-      console.error("Forgot password failed:", error);
-      if (axios.isAxiosError(error)) {
-        const errorMessage = error.response?.data?.message || "Failed to send reset email. Please try again.";
+    } catch (err: unknown) {
+      if (axios.isAxiosError(err)) {
+        const errorMessage =
+          err.response?.data?.detail ||
+          err.response?.data?.message ||
+          "Failed to send reset email. Please try again.";
         setError(errorMessage);
         toast.error(errorMessage, { id: "forgot-password" });
       } else {
@@ -66,123 +65,105 @@ const ForgotPasswordPage: React.FC = () => {
   };
 
   return (
-    <div className="relative min-h-screen">
-      {/* Star Background */}
-      <div className="fixed inset-0 z-0">
-        <StarsCanvas />
-      </div>
+    <AuthLayout
+      badgeText="Account Recovery"
+      headline="Regain access to your UniGuru workspace safely."
+      description="Enter the email address associated with your account and we will send instructions to set a new password."
+      footer={
+        <div className="space-y-1.5 text-sm text-ink-secondary">
+          <p>
+            Remember your password?{" "}
+            <Link
+              to="/login"
+              className="font-semibold text-accent hover:underline"
+            >
+              Sign in here
+            </Link>
+          </p>
+          <p>
+            Don&apos;t have an account?{" "}
+            <Link
+              to="/signup"
+              className="font-medium text-ink-muted hover:text-ink hover:underline"
+            >
+              Create one free
+            </Link>
+          </p>
+        </div>
+      }
+    >
+      {!isSubmitted ? (
+        <AuthCard
+          title="Forgot password"
+          subtitle="We will send a password reset link to your registered email."
+        >
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <AuthInput
+              type="email"
+              name="email"
+              placeholder="you@example.com"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (error) setError(undefined);
+              }}
+              required
+              autoComplete="email"
+              label="Email Address"
+              error={error}
+              disabled={isLoading}
+            />
 
-
-      {/* Forgot Password Container */}
-      <div className="relative z-10">
-        {!isSubmitted ? (
-          <AuthCard title="Forgot Password">
-            <form onSubmit={handleSubmit}>
-              <AuthInput
-                type="email"
-                name="email"
-                placeholder="Enter your email"
-                value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  if (error) setError(undefined);
-                }}
-                required
-                autoComplete="email"
-                label="Email"
-                error={error}
-              />
-
-              <AuthButton
-                type="submit"
-                loading={isLoading}
-                disabled={isLoading}
-                variant="primary"
-              >
-                {isLoading ? "Sending..." : "Send Reset Email"}
-              </AuthButton>
-            </form>
-          </AuthCard>
-        ) : (
-          <AuthCard title="Email Sent!">
-            <div className="text-center space-y-6">
-              <div className="flex justify-center">
-                <div className="w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center">
-                  <FontAwesomeIcon
-                    icon={faCheckCircle}
-                    className="text-green-400 text-2xl"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <p className="text-glass font-poppins">
-                  We've sent a password reset link to{" "}
-                  <span className="font-semibold">{email}</span>
-                </p>
-                <p className="text-sm text-glass/70 font-poppins">
-                  Didn't receive the email? Check your spam folder or{" "}
-                  <button
-                    onClick={() => {
-                      setIsSubmitted(false);
-                      setEmail("");
-                      setError(undefined);
-                    }}
-                    className="text-blue-300 hover:underline font-medium"
-                  >
-                    try again
-                  </button>
-                </p>
+            <AuthButton
+              type="submit"
+              loading={isLoading}
+              disabled={isLoading}
+              variant="primary"
+              className="mt-2"
+            >
+              <Mail className="w-4 h-4" />
+              <span>{isLoading ? "Sending..." : "Send Reset Link"}</span>
+            </AuthButton>
+          </form>
+        </AuthCard>
+      ) : (
+        <AuthCard
+          title="Check your inbox"
+          subtitle="If an account exists for this email, reset instructions will be sent."
+        >
+          <div className="text-center space-y-5 py-2">
+            <div className="flex justify-center">
+              <div className="w-14 h-14 rounded-2xl bg-status-success-soft text-status-success flex items-center justify-center">
+                <CheckCircle2 className="w-7 h-7" />
               </div>
             </div>
-          </AuthCard>
-        )}
 
-        {/* Additional Links */}
-        <div className="fixed bottom-8 left-1/2 transform -translate-x-1/2 text-center space-y-2 z-20">
-          <div className="text-white text-sm space-y-1 font-poppins">
-            <p>
-              Remember your password?{" "}
-              <Link
-                to="/login"
-                className="text-blue-300 hover:text-blue-200 underline transition-colors duration-200"
-              >
-                Login here
-              </Link>
-            </p>
-            <p>
-              Don't have an account?{" "}
-              <Link
-                to="/signup"
-                className="text-blue-300 hover:text-blue-200 underline transition-colors duration-200"
-              >
-                Sign up here
-              </Link>
-            </p>
-            <p>
-              <Link
-                to="/"
-                className="text-white/70 hover:text-white underline transition-colors duration-200"
-              >
-                Back to Home
-              </Link>
-            </p>
+            <div className="space-y-2">
+              <p className="text-sm text-ink leading-relaxed">
+                If an account is registered for{" "}
+                <span className="font-semibold text-ink">{email}</span>.
+                {" "}Check your inbox for a password reset link.
+              </p>
+              <p className="text-xs text-ink-secondary">
+                Didn&apos;t receive the email? Check your spam folder or{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSubmitted(false);
+                    setEmail("");
+                    setError(undefined);
+                  }}
+                  className="font-semibold text-accent hover:underline"
+                >
+                  try a different email
+                </button>
+                .
+              </p>
+            </div>
           </div>
-        </div>
-      </div>
-
-      {/* Footer with blackhole logo - Hidden on mobile */}
-      <footer className="absolute bottom-5 right-5 z-10 hidden sm:block">
-        <a 
-          href="https://blackholeinfiverse.com/" 
-          target="_blank" 
-          rel="noopener noreferrer"
-          className="block hover:scale-105 transition-transform duration-200"
-        >
-          <img src={BHI} alt="BHI Logo" className="h-12" />
-        </a>
-      </footer>
-    </div>
+        </AuthCard>
+      )}
+    </AuthLayout>
   );
 };
 

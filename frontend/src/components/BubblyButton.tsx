@@ -108,7 +108,7 @@ const BubblyButton: React.FC<BubblyButtonProps> = ({
       }, 0.05);
   };
 
-  const animateButton = (_e: React.MouseEvent<HTMLButtonElement>) => {
+  const animateButton = () => {
     if (disabled || isAnimating.current) return;
 
     isAnimating.current = true;
@@ -182,17 +182,17 @@ const BubblyButton: React.FC<BubblyButtonProps> = ({
   const getVariantColors = () => {
     switch (variant) {
       case 'primary':
-        return ['#4a8bc7', '#7a6bc4', '#9560b8', '#7a73b8', '#5fa0a8', '#47b399'];
+        return ['#2563EB', '#06B6D4', '#7C3AED', '#38BDF8', '#EC4899'];
       case 'secondary':
-        return ['#d4a01c', '#cc7f08', '#b56b05', '#8f4f07'];
+        return ['#0D9488', '#06B6D4', '#38BDF8', '#2563EB'];
       case 'success':
-        return ['#0b8a5a', '#046647', '#03523d', '#044532'];
+        return ['#059669', '#14B8A6', '#34D399', '#06B6D4'];
       case 'warning':
-        return ['#cc5a0f', '#b8460a', '#9c3409', '#7a280a'];
+        return ['#F97316', '#FB7185', '#FBBF24', '#EC4899'];
       case 'danger':
-        return ['#c73030', '#a61b1b', '#8f1414', '#731212'];
+        return ['#DC2626', '#EC4899', '#FB7185', '#F97316'];
       default:
-        return ['#4a8bc7', '#7a6bc4', '#9560b8', '#7a73b8', '#5fa0a8', '#47b399'];
+        return ['#2563EB', '#06B6D4', '#7C3AED', '#38BDF8'];
     }
   };
 

@@ -1,2388 +1,1325 @@
-import React, { useState, useRef, useEffect } from "react";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-
-import { MessageSquarePlus } from "lucide-react";
-
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
-
-  faChevronRight,
-
-  faChevronLeft,
-
-  faEdit,
-
-  faTrash,
-
-  faChevronDown,
-
-  faChevronUp,
-
-  faComments,
-
-  faTools,
-
-  faPlus
-
-} from "@fortawesome/free-solid-svg-icons";
-
-import { gsap } from "gsap";
-
+  BookOpen,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Compass,
+  FileText,
+  Globe,
+  Home,
+  LayoutDashboard,
+  LogOut,
+  MessageSquare,
+  MessageSquarePlus,
+  Palette,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Settings,
+  Sliders,
+  Sparkles,
+  Trash2,
+  Wrench,
+  X,
+} from "lucide-react";
 import toast from "react-hot-toast";
-
+import { useTranslation } from "react-i18next";
+import i18n from "../i18n";
 import { useAuth } from "../context/AuthContext";
-
 import { useGuru } from "../context/GuruContext";
-
-import { useChat } from "../context/ChatContext";
-
+import { useChat, ChatSession } from "../context/ChatContext";
 import { createCustomGuru } from "../helpers/api-communicator";
-
 import guruLogo from "../assets/guru.png";
 import SafeImage from "./SafeImage";
-
-import BubblyButton from "./BubblyButton";
-
 import ConfirmationModal from "./ConfirmationModal";
-
 import RenameModal from "./RenameModal";
-
-import "../styles/discord-tooltips.css";
-
-import { useTranslation } from 'react-i18next';
-
-
+import { Badge, Button, Input, Textarea, ThemeToggle } from "./ui";
+import { UniGuruLogoLockup } from "./brand/UniGuruBrandMark";
+import type { AuroraPalette } from "./StarBackground";
 
 interface LeftSidebarProps {
-
+  isOpen: boolean;
+  onClose: () => void;
+  onOpenHub?: () => void;
   onCreateNewChat: () => void;
-
   isCreatingChat: boolean;
-
+  onOpenSettings?: (tab?: "profile" | "preferences") => void;
+  onPrefillPrompt?: (prompt: string) => void;
+  palette?: AuroraPalette;
+  onPaletteChange?: (palette: AuroraPalette) => void;
+  onToggleSources?: () => void;
+  sourcesCount?: number;
 }
 
-
+const CHAT_PALETTES: Array<{
+  id: AuroraPalette;
+  label: string;
+  swatch: string;
+  desc: string;
+}> = [
+  {
+    id: "aurora",
+    label: "Electric Aurora",
+    swatch: "from-blue-600 via-cyan-400 to-violet-600",
+    desc: "Blue · Cyan · Violet",
+  },
+  {
+    id: "violet",
+    label: "Cosmic Violet",
+    swatch: "from-violet-600 via-fuchsia-500 to-blue-500",
+    desc: "Violet · Magenta · Sky",
+  },
+  {
+    id: "teal",
+    label: "Teal Ocean",
+    swatch: "from-teal-500 via-cyan-400 to-blue-500",
+    desc: "Teal · Cyan · Azure",
+  },
+  {
+    id: "coral",
+    label: "Sunset Coral",
+    swatch: "from-pink-500 via-orange-400 to-violet-600",
+    desc: "Magenta · Coral · Glow",
+  },
+];
 
 interface GuruFormData {
-
   name: string;
-
   subject: string;
-
   description: string;
-
 }
-
-
 
 interface GuruPreset extends GuruFormData {
-
-  emoji: string;
-
-  tagline?: string;
-
+  badge: string;
+  tagline: string;
 }
 
+const PINNED_CHATS_KEY = "uniguru_pinned_chats";
 
+const SIDEBAR_GURU_GRADIENTS = [
+  "from-blue-600 to-cyan-500",
+  "from-violet-600 to-blue-500",
+  "from-teal-500 to-sky-500",
+  "from-fuchsia-600 to-orange-500",
+];
 
-const LeftSidebar: React.FC<LeftSidebarProps> = ({ onCreateNewChat, isCreatingChat }) => {
+function getSidebarGuruGradient(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) % 997;
+  }
+  return SIDEBAR_GURU_GRADIENTS[Math.abs(hash) % SIDEBAR_GURU_GRADIENTS.length];
+}
 
-  const { user } = useAuth();
+const EXPLORE_GURU_PRESETS: GuruPreset[] = [
+  {
+    badge: "General",
+    name: "UniGuru Assistant",
+    subject: "Interdisciplinary Learning & Research",
+    tagline: "Clear explanations across science, humanities, and study skills",
+    description:
+      "Balanced AI mentor that explains complex concepts clearly, connects ideas across disciplines, and verifies understanding.",
+  },
+  {
+    badge: "Code",
+    name: "Coding Mentor",
+    subject: "Programming (Python, TypeScript, Algorithms)",
+    tagline: "Clean code, architecture, and step-by-step debugging",
+    description:
+      "Practical mentor who writes clear code, explains concepts simply, and highlights edge cases and best practices.",
+  },
+  {
+    badge: "Science",
+    name: "Science Guru",
+    subject: "Physics, Chemistry & Scientific Method",
+    tagline: "First-principles intuition and visual analogies",
+    description:
+      "Explains scientific laws with intuitive analogies, dimensional checks, and clear real-world applications.",
+  },
+  {
+    badge: "Math",
+    name: "Mathematics Guru",
+    subject: "Mathematics (Algebra, Calculus, Linear Algebra)",
+    tagline: "Step-by-step proofs and worked examples",
+    description:
+      "Patient tutor who walks through derivations step-by-step with worked examples and practice checks.",
+  },
+  {
+    badge: "Language",
+    name: "Language Guru",
+    subject: "Sanskrit, English, Hindi & Marathi",
+    tagline: "Grammar, etymology, translation, and fluent practice",
+    description:
+      "Guides grammar, Sanskrit dhātu roots, vocabulary nuance, and conversational fluency.",
+  },
+];
 
+function loadPinnedChatIds(): string[] {
+  try {
+    const raw = localStorage.getItem(PINNED_CHATS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function getDateBucket(dateString: string): "Today" | "Yesterday" | "Previous" {
+  const date = new Date(dateString);
+  if (Number.isNaN(date.getTime())) return "Previous";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfDate) / (1000 * 60 * 60 * 24));
+  if (diffDays <= 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  return "Previous";
+}
+
+const LeftSidebar: React.FC<LeftSidebarProps> = ({
+  isOpen,
+  onClose,
+  onOpenHub,
+  onCreateNewChat,
+  isCreatingChat,
+  onOpenSettings,
+  onPrefillPrompt,
+  palette = "aurora",
+  onPaletteChange,
+  onToggleSources,
+  sourcesCount = 0,
+}) => {
+  const navigate = useNavigate();
+  const { user, logout } = useAuth();
   const { gurus, addGuru, removeGuru, selectedGuru, refreshGurus, selectGuru } = useGuru();
-
-  const { selectChat, currentChatId, deleteChat, renameChat, chatSessions, getChatsByGuru } = useChat();
-
+  const { selectChat, currentChatId, deleteChat, renameChat, chatSessions, getChatsByGuru } =
+    useChat();
   const { t } = useTranslation();
 
-
-
-  const [isCollapsed, setIsCollapsed] = useState(() => {
-
-    // Always default to collapsed (closed) on refresh
-
-    try {
-
-      // Always return true to keep sidebar closed on refresh
-
-      return true;
-
-    } catch {
-
-      return true;
-
-    }
-
-  });
-
-  const [activeSection, setActiveSection] = useState<'gurus' | 'chats' | 'tools'>('gurus');
-
-
-
-  // Refs for GSAP animations
-
-  const contentRef = useRef<HTMLDivElement>(null);
-
-  const gurusRef = useRef<HTMLDivElement>(null);
-
-  const chatsRef = useRef<HTMLDivElement>(null);
-
-  const toolsRef = useRef<HTMLDivElement>(null);
-
-
-
-  // Horizontal scrolling ref for presets carousel
-
-  const presetsScrollRef = useRef<HTMLDivElement>(null);
-
-  const scrollPresets = (dir: 'left' | 'right') => {
-
-    const el = presetsScrollRef.current;
-
-    if (!el) return;
-
-    const amount = Math.max(180, el.clientWidth);
-
-    el.scrollBy({ left: dir === 'left' ? -amount : amount, behavior: 'smooth' });
-
-  };
-
-
-
-  // Initial animation for sections
-
-  useEffect(() => {
-
-    const currentRef =
-
-      activeSection === 'gurus' ? gurusRef :
-
-        activeSection === 'chats' ? chatsRef : toolsRef;
-
-
-
-    if (currentRef.current) {
-
-      gsap.fromTo(currentRef.current,
-
-        { opacity: 0, scale: 0.98 },
-
-        {
-
-          opacity: 1,
-
-          scale: 1,
-
-          duration: 0.3,
-
-          ease: "power2.out",
-
-          delay: 0.05
-
-        }
-
-      );
-
-    }
-
-  }, [activeSection]);
-
+  const [activeTab, setActiveTab] = useState<"chats" | "gurus" | "tools" | "studio">("chats");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [guruSearchQuery, setGuruSearchQuery] = useState("");
+  const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinnedChatIds);
+  const [showExplorePresets, setShowExplorePresets] = useState(false);
   const [showCreateForm, setShowCreateForm] = useState(false);
-
-  const [isGuruListExpanded, setIsGuruListExpanded] = useState(true);
-
-  const [isChatListExpanded, setIsChatListExpanded] = useState(true);
-
-  const [isToolsExpanded, setIsToolsExpanded] = useState(true);
-
+  const [isCreatingPreset, setIsCreatingPreset] = useState<string | null>(null);
   const [formData, setFormData] = useState<GuruFormData>({
-
     name: "",
-
     subject: "",
-
-    description: ""
-
+    description: "",
   });
-
-
-
-  // Helpful templates to quickly prefill the form
-
-  const guruPresets: GuruPreset[] = [
-
-    {
-
-      emoji: "📐",
-
-      name: "Math Tutor",
-
-      subject: "Mathematics (Algebra, Calculus, Geometry)",
-
-      tagline: "Step-by-step explanations with examples",
-
-      description: "Patient tutor who explains step-by-step with examples and checks understanding."
-
-    },
-
-    {
-
-      emoji: "💻",
-
-      name: "Coding Mentor",
-
-      subject: "Programming (JavaScript, Python)",
-
-      tagline: "Clear code, simple explanations",
-
-      description: "Practical mentor who writes clear code, explains concepts simply, and provides best practices."
-
-    },
-
-    {
-
-      emoji: "⚛️",
-
-      name: "Physics Coach",
-
-      subject: "Physics (Mechanics, Electricity, Waves)",
-
-      tagline: "Analogies and visual intuition",
-
-      description: "Explains concepts with analogies and visual intuition; helps with problem-solving."
-
-    },
-
-    {
-
-      emoji: "✍️",
-
-      name: "Essay Coach",
-
-      subject: "Writing & Essays",
-
-      tagline: "Structure, clarity, and feedback",
-
-      description: "Helps outline a thesis, improve clarity, suggest revisions, and cite sources properly."
-
-    },
-
-    {
-
-      emoji: "🗣️",
-
-      name: "Language Buddy",
-
-      subject: "Languages (English practice)",
-
-      tagline: "Conversation and gentle corrections",
-
-      description: "Conversational practice with friendly corrections and useful phrases."
-
-    },
-
-    {
-
-      emoji: "📊",
-
-      name: "Data Science Guru",
-
-      subject: "Data Science (Python, Pandas, ML)",
-
-      tagline: "From data cleaning to models",
-
-      description: "Guides through EDA, data cleaning, model building, and evaluation with practical tips."
-
-    },
-
-    {
-
-      emoji: "🎯",
-
-      name: "Interview Prep Coach",
-
-      subject: "Interview Prep (Behavioral & Technical)",
-
-      tagline: "Mock questions and feedback",
-
-      description: "Practices common questions, provides behavioral frameworks, and offers feedback."
-
-    },
-
-    {
-
-      emoji: "🧪",
-
-      name: "Chemistry Tutor",
-
-      subject: "Chemistry (Organic, Inorganic, Physical)",
-
-      tagline: "Reactions, mechanisms, and intuition",
-
-      description: "Breaks down reactions and mechanisms, builds chemical intuition with examples."
-
-    },
-
-    {
-
-      emoji: "🏛️",
-
-      name: "History Guide",
-
-      subject: "History (World, Modern)",
-
-      tagline: "Timelines and cause/effect",
-
-      description: "Explains timelines, causes, and consequences with memorable summaries."
-
-    },
-
-    {
-
-      emoji: "💼",
-
-      name: "Business Strategy Advisor",
-
-      subject: "Business/Strategy (Case Studies)",
-
-      tagline: "MECE, hypotheses, and frameworks",
-
-      description: "Uses structured thinking, hypotheses, and classic frameworks to solve cases."
-
-    }
-
-  ];
-
-
-
-  // First-time user onboarding helper
-
-  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
-
-    try {
-
-      const dismissed = localStorage.getItem('guruOnboardingDismissed') === 'true';
-
-      return !dismissed;
-
-    } catch {
-
-      return true;
-
-    }
-
-  });
-
-  const [showPresets, setShowPresets] = useState<boolean>(true);
-
-
-
-  // Rename modal state
 
   const [renameModal, setRenameModal] = useState<{
-
     isOpen: boolean;
-
     chatId: string;
-
     currentName: string;
-
-  }>({
-
-    isOpen: false,
-
-    chatId: '',
-
-    currentName: ''
-
-  });
-
-
-
-  // Confirmation modal states
+  }>({ isOpen: false, chatId: "", currentName: "" });
 
   const [confirmModal, setConfirmModal] = useState<{
-
     isOpen: boolean;
-
-    type: 'guru' | 'chat';
-
+    type: "guru" | "chat";
     id: string;
-
     name: string;
-
-  }>({
-
-    isOpen: false,
-
-    type: 'guru',
-
-    id: '',
-
-    name: ''
-
-  });
-
-
+  }>({ isOpen: false, type: "guru", id: "", name: "" });
 
   const sidebarRef = useRef<HTMLDivElement>(null);
 
-
-
-  // Handle click outside to close sidebar on mobile and window resize
-
+  // Listen to global workspace events
   useEffect(() => {
-
-    // Keep sidebar closed by default - no automatic opening based on screen size
-
-
-
-    const handleClickOutside = (event: MouseEvent) => {
-
-      if (sidebarRef.current && !sidebarRef.current.contains(event.target as Node)) {
-
-        // Only auto-close on mobile
-
-        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-
-          setIsCollapsed(true);
-
-        }
-
-      }
-
-    };
-
-
-
-    const handleResize = () => {
-
-      if (typeof window !== 'undefined') {
-
-        const isMobile = window.innerWidth < 1024;
-
-        if (isMobile) {
-
-          setIsCollapsed(true);
-
-          // Note: Not saving to localStorage since we want sidebar closed on refresh
-
-        }
-
-        // Keep sidebar closed on all screen sizes - user must manually open
-
-      }
-
-    };
-
-
-
-    document.addEventListener("mousedown", handleClickOutside);
-
-    window.addEventListener("resize", handleResize);
-
-
-
-    return () => {
-
-      document.removeEventListener("mousedown", handleClickOutside);
-
-      window.removeEventListener("resize", handleResize);
-
-    };
-
-  }, []);
-
-
-
-  // Open Create Guru panel when receiving global event
-
-  useEffect(() => {
-
-    const onOpenGuruCreate = (_e: Event) => {
-
-      setIsCollapsed(false);
-
-      handleSectionChange('gurus');
-
+    const onOpenGuruCreate = () => {
+      onOpenHub?.();
+      setActiveTab("gurus");
       setShowCreateForm(true);
-
     };
-
-    // custom event not in WindowEventMap; cast to satisfy TS
-
-    window.addEventListener('open-guru-create' as any, onOpenGuruCreate as EventListener);
-
+    window.addEventListener("open-guru-create", onOpenGuruCreate);
     return () => {
-
-      window.removeEventListener('open-guru-create' as any, onOpenGuruCreate as EventListener);
-
+      window.removeEventListener("open-guru-create", onOpenGuruCreate);
     };
+  }, [onOpenHub]);
 
-  }, []);
-
-
-
-  // Auto-dismiss onboarding once the user has at least one guru
-
+  // Close drawer on Escape
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isOpen) {
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, onClose]);
 
-    if (gurus.length > 0 && showOnboarding) {
+  const changeLanguage = (code: "en" | "hi" | "mr") => {
+    i18n.changeLanguage(code);
+    try {
+      localStorage.setItem("i18nextLng", code);
+    } catch {
+      // ignore storage errors
+    }
+    toast.success(
+      code === "hi"
+        ? "भाषा हिंदी में सेट की गई"
+        : code === "mr"
+          ? "भाषा मराठीत सेट केली"
+          : "Language set to English"
+    );
+  };
 
+  const handleLogout = async () => {
+    onClose();
+    await logout(navigate);
+  };
+
+  const togglePinChat = (chatId: string) => {
+    setPinnedIds((prev) => {
+      const exists = prev.includes(chatId);
+      const next = exists ? prev.filter((id) => id !== chatId) : [chatId, ...prev];
       try {
+        localStorage.setItem(PINNED_CHATS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
-        localStorage.setItem('guruOnboardingDismissed', 'true');
+  // Conversations filtered by search & optionally active guru
+  const visibleChats = useMemo(() => {
+    const base = selectedGuru ? getChatsByGuru(selectedGuru.id) : chatSessions;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (chat) =>
+        (chat.title || "").toLowerCase().includes(q) ||
+        (chat.guru?.name || "").toLowerCase().includes(q)
+    );
+  }, [selectedGuru, chatSessions, getChatsByGuru, searchQuery]);
 
-      } catch { }
+  const pinnedChats = useMemo(
+    () => visibleChats.filter((c) => pinnedIds.includes(c.id)),
+    [visibleChats, pinnedIds]
+  );
 
-      setShowOnboarding(false);
+  const groupedRecentChats = useMemo(() => {
+    const unpinned = visibleChats.filter((c) => !pinnedIds.includes(c.id));
+    const groups: Record<"Today" | "Yesterday" | "Previous", ChatSession[]> = {
+      Today: [],
+      Yesterday: [],
+      Previous: [],
+    };
+    unpinned.forEach((chat) => {
+      const bucket = getDateBucket(chat.lastActivity || chat.createdAt);
+      groups[bucket].push(chat);
+    });
+    return groups;
+  }, [visibleChats, pinnedIds]);
 
-    }
-
-  }, [gurus.length, showOnboarding]);
-
-
-
-  const handleCreateGuru = async (e: React.FormEvent) => {
-
+  const handleCreateGuruSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
-
-
     if (!formData.name.trim() || !formData.subject.trim() || !formData.description.trim()) {
-
-      toast.error("Please fill in all fields");
-
+      toast.error("Please fill in all Guru fields");
       return;
-
     }
-
-
 
     toast.loading("Creating guru...", { id: "create-guru" });
-
-
-
     try {
-
-      const newGuruResponse = await createCustomGuru(
-
-        user?.id || '',
-
+      const res = await createCustomGuru(
+        user?.id || "",
         formData.name.trim(),
-
         formData.subject.trim(),
-
         formData.description.trim()
-
       );
-
-
-
       const newGuru = {
-
-        id: newGuruResponse.chatbot?._id || newGuruResponse.guru?.id || newGuruResponse.id,
-
-        name: newGuruResponse.chatbot?.name || formData.name.trim(),
-
-        subject: newGuruResponse.chatbot?.subject || formData.subject.trim(),
-
-        description: newGuruResponse.chatbot?.description || formData.description.trim(),
-
-        userid: user?.id || ''
-
+        id: res.chatbot?._id || res.guru?.id || res.id,
+        name: res.chatbot?.name || formData.name.trim(),
+        subject: res.chatbot?.subject || formData.subject.trim(),
+        description: res.chatbot?.description || formData.description.trim(),
+        userid: user?.id || "",
       };
-
-
-
-      addGuru(newGuru as any);
-
-      // Make the new guru active immediately
-
-      selectGuru(newGuru as any);
-
-      // Sync with backend to ensure consistent state
-
+      addGuru(newGuru);
+      selectGuru(newGuru);
       try {
-
         await refreshGurus();
-
-      } catch (refreshError) {
-
-        console.warn("Could not refresh guru list immediately:", refreshError);
-
+      } catch {
+        // non-fatal
       }
-
-
-
       setFormData({ name: "", subject: "", description: "" });
-
       setShowCreateForm(false);
-
-      try {
-
-        localStorage.setItem('guruOnboardingDismissed', 'true');
-
-      } catch { }
-
-      setShowOnboarding(false);
-
-
-
-      toast.success("Guru created successfully! 🧙‍♂️", {
-
-        id: "create-guru",
-
-        icon: '✨'
-
-      });
-
+      toast.success("Guru created!", { id: "create-guru" });
     } catch (error) {
-
       console.error("Error creating guru:", error);
-
       toast.error("Failed to create guru. Please try again.", { id: "create-guru" });
+    }
+  };
 
+  const handleQuickCreatePreset = async (preset: GuruPreset) => {
+    const existing = gurus.find(
+      (g) => g.name.toLowerCase() === preset.name.toLowerCase()
+    );
+    if (existing) {
+      selectGuru(existing);
+      setActiveTab("chats");
+      toast.success(`Switched to ${existing.name}`);
+      return;
     }
 
+    setIsCreatingPreset(preset.name);
+    toast.loading(`Adding ${preset.name}...`, { id: "create-guru-preset" });
+    try {
+      const res = await createCustomGuru(
+        user?.id || "",
+        preset.name,
+        preset.subject,
+        preset.description
+      );
+      const newGuru = {
+        id: res.chatbot?._id || res.guru?.id || res.id,
+        name: res.chatbot?.name || preset.name,
+        subject: res.chatbot?.subject || preset.subject,
+        description: res.chatbot?.description || preset.description,
+        userid: user?.id || "",
+      };
+      addGuru(newGuru);
+      selectGuru(newGuru);
+      try {
+        await refreshGurus();
+      } catch {
+        // non-fatal
+      }
+      setActiveTab("chats");
+      toast.success(`${newGuru.name} is ready!`, { id: "create-guru-preset" });
+    } catch (error) {
+      console.error("Error creating preset guru:", error);
+      toast.error("Could not create Guru. Try again.", { id: "create-guru-preset" });
+    } finally {
+      setIsCreatingPreset(null);
+    }
   };
 
-
-
-  const handleDeleteGuru = (guruId: string, guruName: string) => {
-
-    setConfirmModal({
-
-      isOpen: true,
-
-      type: 'guru',
-
-      id: guruId,
-
-      name: guruName
-
-    });
-
-  };
-
-
-
-  const handleDeleteChat = (chatId: string, chatName: string) => {
-
-    setConfirmModal({
-
-      isOpen: true,
-
-      type: 'chat',
-
-      id: chatId,
-
-      name: chatName
-
-    });
-
-  };
-
-
-
-  const confirmDelete = async () => {
-
+  const handleConfirmDelete = async () => {
     const { type, id } = confirmModal;
-
-
-
-    if (type === 'guru') {
-
+    if (type === "guru") {
       toast.loading("Deleting guru...", { id: "delete-guru" });
-
-
-
       try {
-
         await removeGuru(id);
-
-        toast.success("Guru deleted successfully", {
-
-          id: "delete-guru",
-
-          icon: '🗑️'
-
-        });
-
-      } catch (error) {
-
-        console.error("Error deleting guru:", error);
-
+        toast.success("Guru deleted", { id: "delete-guru" });
+      } catch {
         toast.error("Failed to delete guru", { id: "delete-guru" });
-
       }
-
-    } else if (type === 'chat') {
-
+    } else {
       toast.loading("Deleting chat...", { id: "delete-chat" });
-
-
-
       try {
-
         await deleteChat(id);
-
-        toast.success("Chat deleted successfully", {
-
-          id: "delete-chat",
-
-          icon: '🗑️'
-
-        });
-
-      } catch (error) {
-
-        console.error("Error deleting chat:", error);
-
-        toast.error("Failed to delete chat", { id: "delete-chat" });
-
+        toast.success("Conversation deleted", { id: "delete-chat" });
+      } catch {
+        toast.error("Failed to delete conversation", { id: "delete-chat" });
       }
-
     }
-
   };
-
-
-
-  const openRenameModal = (chatId: string, currentName: string) => {
-
-    setRenameModal({
-
-      isOpen: true,
-
-      chatId,
-
-      currentName
-
-    });
-
-  };
-
-
-
-  const closeRenameModal = () => {
-
-    setRenameModal({
-
-      isOpen: false,
-
-      chatId: '',
-
-      currentName: ''
-
-    });
-
-  };
-
-
 
   const handleRenameChat = async (newName: string) => {
-
     if (!newName.trim()) {
-
       toast.error("Chat name cannot be empty");
-
       return;
-
     }
-
-
-
     toast.loading("Renaming chat...", { id: "rename-chat" });
-
-
-
     try {
-
       await renameChat(renameModal.chatId, newName.trim());
-
-
-
-      toast.success("Chat renamed successfully", {
-
-        id: "rename-chat",
-
-        icon: '✏️'
-
-      });
-
-    } catch (error) {
-
-      console.error("Error renaming chat:", error);
-
-      toast.error("Failed to rename chat", { id: "rename-chat" });
-
+      toast.success("Conversation renamed", { id: "rename-chat" });
+    } catch {
+      toast.error("Failed to rename conversation", { id: "rename-chat" });
     }
-
   };
 
-
-
-  const toggleGuruList = () => {
-
-    setIsGuruListExpanded(!isGuruListExpanded);
-
-  };
-
-
-
-  const toggleChatList = () => {
-
-    setIsChatListExpanded(!isChatListExpanded);
-
-  };
-
-
-
-  const toggleToolsList = () => {
-
-    setIsToolsExpanded(!isToolsExpanded);
-
-  };
-
-
-
-
-
-  const handleChatSelect = (chatId: string) => {
-
-    selectChat(chatId);
-
-  };
-
-
-
-  // Format date for chat history display
-
-  const formatDate = (dateString: string) => {
-
-    const date = new Date(dateString);
-
-    const now = new Date();
-
-    const diffTime = Math.abs(now.getTime() - date.getTime());
-
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-
-
-    if (diffDays === 1) return "Today";
-
-    if (diffDays === 2) return "Yesterday";
-
-    if (diffDays <= 7) return `${diffDays - 1} days ago`;
-
-    return date.toLocaleDateString();
-
-  };
-
-
-
-  const handleGuruSelect = (guru: any) => {
-
-    selectGuru(guru);
-
-    handleSectionChange('chats');
-
-  };
-
-
-
-  // Smooth section transition with GSAP
-
-  const handleSectionChange = (newSection: 'gurus' | 'chats' | 'tools') => {
-
-    if (newSection === activeSection) return;
-
-
-
-    const currentRef =
-
-      activeSection === 'gurus' ? gurusRef :
-
-        activeSection === 'chats' ? chatsRef : toolsRef;
-
-
-
-    const newRef =
-
-      newSection === 'gurus' ? gurusRef :
-
-        newSection === 'chats' ? chatsRef : toolsRef;
-
-
-
-    // Set the content container height to prevent jumping
-
-    if (contentRef.current) {
-
-      const currentHeight = contentRef.current.offsetHeight;
-
-      gsap.set(contentRef.current, { height: currentHeight });
-
+  const handleWorkspaceToolPrompt = (toolLabel: string, promptPrefix: string) => {
+    if (!selectedGuru) {
+      toast("Select or create a Guru first to use this in chat.", { icon: "💡" });
+      setActiveTab("gurus");
+      return;
     }
-
-
-
-    // Animate out current section
-
-    if (currentRef.current) {
-
-      gsap.to(currentRef.current, {
-
-        opacity: 0,
-
-        scale: 0.98,
-
-        duration: 0.15,
-
-        ease: "power2.out",
-
-        onComplete: () => {
-
-          setActiveSection(newSection);
-
-
-
-          // Small delay to ensure DOM update
-
-          gsap.delayedCall(0.02, () => {
-
-            // Reset content container height to auto after transition
-
-            if (contentRef.current) {
-
-              gsap.set(contentRef.current, { height: 'auto' });
-
-            }
-
-
-
-            // Animate in new section
-
-            if (newRef.current) {
-
-              gsap.fromTo(newRef.current,
-
-                { opacity: 0, scale: 0.98 },
-
-                {
-
-                  opacity: 1,
-
-                  scale: 1,
-
-                  duration: 0.2,
-
-                  ease: "power2.out"
-
-                }
-
-              );
-
-            }
-
-          });
-
-        }
-
-      });
-
+    if (onPrefillPrompt) {
+      onPrefillPrompt(promptPrefix);
     } else {
-
-      // Fallback if no current ref
-
-      setActiveSection(newSection);
-
-      if (newRef.current) {
-
-        gsap.fromTo(newRef.current,
-
-          { opacity: 0, scale: 0.98 },
-
-          {
-
-            opacity: 1,
-
-            scale: 1,
-
-            duration: 0.2,
-
-            ease: "power2.out"
-
-          }
-
-        );
-
-      }
-
+      window.dispatchEvent(
+        new CustomEvent("prefill-chat-prompt", { detail: { prompt: promptPrefix } })
+      );
     }
-
+    toast.success(`${toolLabel} template loaded into composer`);
+    onClose();
   };
 
+  const userInitials = (user?.name || user?.email || "U")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || "")
+    .join("");
 
+  const filteredGurus = useMemo(() => {
+    const q = guruSearchQuery.trim().toLowerCase();
+    if (!q) return gurus;
+    return gurus.filter(
+      (g) =>
+        g.name.toLowerCase().includes(q) ||
+        g.subject.toLowerCase().includes(q) ||
+        (g.description || "").toLowerCase().includes(q)
+    );
+  }, [gurus, guruSearchQuery]);
+
+  const filteredPresets = useMemo(() => {
+    const q = guruSearchQuery.trim().toLowerCase();
+    if (!q) return EXPLORE_GURU_PRESETS;
+    return EXPLORE_GURU_PRESETS.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.subject.toLowerCase().includes(q) ||
+        p.tagline.toLowerCase().includes(q)
+    );
+  }, [guruSearchQuery]);
+
+  const renderChatRow = (chat: ChatSession) => {
+    const isActive = currentChatId === chat.id;
+    const isPinned = pinnedIds.includes(chat.id);
+    const title = chat.title || `Chat ${chat.id.slice(0, 8)}`;
+
+    return (
+      <div
+        key={chat.id}
+        className={`group relative flex items-center gap-2.5 rounded-xl px-2.5 py-2 transition-all duration-150 cursor-pointer border ${
+          isActive
+            ? "bg-gradient-to-r from-blue-600/15 via-cyan-500/12 to-violet-500/10 border-cyan-500/35 text-ink shadow-saas-sm"
+            : "border-transparent hover:bg-surface/75 hover:border-line-subtle text-ink-secondary hover:text-ink"
+        }`}
+        onClick={() => {
+          selectChat(chat.id);
+          onClose();
+        }}
+        title={`${title} · ${chat.guru?.name || "Guru"} (${chat.messageCount} messages)`}
+      >
+        {isActive && (
+          <span
+            aria-hidden="true"
+            className="absolute left-0 top-2 bottom-2 w-0.5 rounded-full bg-gradient-to-b from-blue-500 via-cyan-400 to-violet-500"
+          />
+        )}
+        <div
+          className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+            isActive
+              ? "bg-gradient-to-br from-blue-600/20 to-cyan-500/20 text-accent-cyan"
+              : "bg-surface-subtle/80 text-ink-muted group-hover:text-accent"
+          }`}
+        >
+          <MessageSquare className="w-3.5 h-3.5" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-xs font-medium truncate text-ink">{title}</div>
+          <div className="text-[11px] text-ink-muted truncate">
+            {chat.guru?.name} · {chat.messageCount} msg{chat.messageCount === 1 ? "" : "s"}
+          </div>
+        </div>
+
+        {/* Row Actions */}
+        <div
+          className="flex items-center gap-0.5 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => togglePinChat(chat.id)}
+            aria-label={isPinned ? "Unpin conversation" : "Pin conversation"}
+            title={isPinned ? "Unpin" : "Pin"}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:text-accent hover:bg-surface transition-colors"
+          >
+            {isPinned ? (
+              <PinOff className="w-3.5 h-3.5" />
+            ) : (
+              <Pin className="w-3.5 h-3.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRenameModal({ isOpen: true, chatId: chat.id, currentName: title })}
+            aria-label="Rename conversation"
+            title="Rename"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:text-accent hover:bg-surface transition-colors"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmModal({ isOpen: true, type: "chat", id: chat.id, name: title })}
+            aria-label="Delete conversation"
+            title="Delete"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:text-status-danger hover:bg-surface transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <>
-      {/* Mobile/Tablet Drawer Toggle when sidebar is closed */}
-      {isCollapsed && (
-        <button
-          type="button"
-          onClick={() => setIsCollapsed(false)}
-          className="lg:hidden fixed top-20 left-3 z-30 p-2.5 rounded-xl bg-[#140e2a]/80 backdrop-blur-md border border-purple-400/25 text-purple-200 hover:text-white shadow-lg transition-all"
-          title="Open sidebar"
-          aria-label="Open sidebar"
-        >
-          <FontAwesomeIcon icon={faChevronRight} size="sm" />
-        </button>
-      )}
-
-      {/* Mobile/Tablet Backdrop when drawer is open */}
-      {!isCollapsed && (
+      {/* Backdrop */}
+      {isOpen && (
         <div
-          className="lg:hidden fixed inset-0 top-16 bg-black/55 backdrop-blur-sm z-30 transition-opacity"
-          onClick={() => setIsCollapsed(true)}
+          className="fixed inset-0 bg-black/45 backdrop-blur-sm z-40 transition-opacity"
+          onClick={onClose}
           aria-hidden="true"
         />
       )}
 
-      {/* Sidebar: overlay drawer on <lg, in-flow flex item (pushes chat) on lg+ */}
-      <div
+      {/* Unified All-in-One Workspace Hub Drawer */}
+      <aside
         ref={sidebarRef}
-        className={`fixed top-16 left-0 h-[calc(100vh-4rem)] lg:static lg:h-full lg:flex-shrink-0 transition-all duration-300 ease-in-out z-40 backdrop-blur-xl border-r border-purple-400/20 shadow-2xl flex flex-col overflow-hidden text-white ${isCollapsed
-          ? '-translate-x-full w-0 opacity-0 pointer-events-none lg:translate-x-0 lg:w-16 lg:opacity-100 lg:pointer-events-auto'
-          : 'translate-x-0 w-[280px] sm:w-[300px] lg:w-[290px] xl:w-[300px] opacity-100'
-          }`}
-
-        style={{
-
-          background: "linear-gradient(180deg, rgba(139, 92, 246, 0.08) 0%, rgba(124, 58, 237, 0.06) 30%, rgba(109, 40, 217, 0.05) 70%, rgba(91, 33, 182, 0.04) 100%)",
-
-          backdropFilter: "blur(25px) saturate(120%)",
-
-          borderRight: "1px solid rgba(139, 92, 246, 0.15)",
-
-          boxShadow: "0 25px 50px -12px rgba(139, 92, 246, 0.1), 0 0 0 1px rgba(139, 92, 246, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.05)",
-
-        }}
-
+        aria-label="UniGuru Unified Control Hub"
+        className={`fixed top-0 left-0 h-[100dvh] w-[320px] sm:w-[360px] max-w-[92vw] z-50 flex flex-col border-r border-cyan-500/25 glass-sidebar shadow-saas-lg transition-transform duration-200 ease-out ${
+          isOpen ? "translate-x-0 pointer-events-auto" : "-translate-x-full pointer-events-none"
+        }`}
       >
-
-        {/* Header */}
-
-        <div className="flex items-center justify-between p-4 border-b border-purple-400/20 flex-shrink-0">
-
-          {!isCollapsed && (
-
-            <h2 className="text-lg font-bold flex items-center gap-2">
-
-              <img src={guruLogo} alt="Guru" className="w-6 h-6 drop-shadow-lg" />
-
-              <span className="bg-gradient-to-r from-purple-300 to-purple-500 bg-clip-text text-transparent">UniGuru Tools</span>
-
-            </h2>
-
-          )}
-
+        {/* Top Brand & Close Header */}
+        <div className="relative flex items-center justify-between px-4 py-3.5 shrink-0">
+          <span
+            aria-hidden="true"
+            className="aurora-hairline absolute inset-x-0 bottom-0 pointer-events-none"
+          />
+          <UniGuruLogoLockup size="sm" subtitle="All-in-One Studio Hub" />
           <button
-
-            onClick={() => {
-
-              const newCollapsed = !isCollapsed;
-
-              setIsCollapsed(newCollapsed);
-
-              // Note: Not saving to localStorage since we want sidebar closed on refresh
-
-            }}
-
-            className="text-purple-300 hover:text-white transition-all duration-200 p-2 rounded-full hover:bg-purple-400/10"
-
+            type="button"
+            onClick={onClose}
+            aria-label="Close workspace hub"
+            title="Close Hub (Esc)"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-line-subtle bg-surface/80 text-ink-muted hover:text-ink hover:border-cyan-500/40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-
-            <FontAwesomeIcon
-
-              icon={isCollapsed ? faChevronRight : faChevronLeft}
-
-              size="sm"
-
-            />
-
+            <X className="w-4 h-4" />
           </button>
-
         </div>
 
-
-
-        {/* Navigation Tabs - Discord Style */}
-
-        {!isCollapsed && (
-
-          <div className="flex border-b border-purple-400/20 flex-shrink-0 bg-black/10">
-
+        {/* Quick App Navigation Strip */}
+        <div className="px-3.5 pt-3 pb-1 grid grid-cols-4 gap-1.5 shrink-0">
+          {(
+            [
+              { label: "Home", path: "/", icon: Home },
+              { label: "Dashboard", path: "/dashboard", icon: LayoutDashboard },
+              { label: "Tools", path: "/tools", icon: Wrench },
+              { label: "Sanskrit", path: "/sanskrit-decoder", icon: Sparkles },
+            ] as const
+          ).map(({ label, path, icon: NavIcon }) => (
             <button
-              onClick={() => handleSectionChange('gurus')}
-              className={`relative flex-1 py-2.5 px-2 text-xs sm:text-sm font-medium transition-all duration-200 ease-out flex items-center justify-center gap-1.5 group overflow-hidden ${activeSection === 'gurus'
-                ? 'text-white bg-purple-500/20'
-                : 'text-gray-300 hover:text-white hover:bg-purple-400/10'
-                }`}
+              key={path}
+              type="button"
+              onClick={() => {
+                onClose();
+                navigate(path);
+              }}
+              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border border-line-subtle bg-surface/75 hover:bg-surface hover:border-cyan-500/40 text-ink-secondary hover:text-accent transition-all text-[11px] font-medium"
             >
-              {activeSection === 'gurus' && (
-                <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-purple-400 rounded-t-full"></div>
-              )}
-              <div className="absolute inset-0 bg-purple-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200"></div>
-              <SafeImage src={guruLogo} alt="" fallbackType="guru" className="w-4 h-4 relative z-10 flex-shrink-0 transition-transform duration-200 group-hover:scale-110" />
-              <span className="relative z-10 truncate">{t('gurus')}</span>
+              <NavIcon className="w-3.5 h-3.5 text-accent-cyan" />
+              <span className="truncate max-w-full">{label}</span>
             </button>
+          ))}
+        </div>
 
-            <button
-              onClick={() => handleSectionChange('chats')}
-              className={`relative flex-1 py-2.5 px-2 text-xs sm:text-sm font-medium transition-all duration-200 ease-out flex items-center justify-center gap-1.5 group overflow-hidden ${activeSection === 'chats'
-                ? 'text-white bg-blue-500/20'
-                : 'text-gray-300 hover:text-white hover:bg-blue-400/10'
-                }`}
-            >
-              {activeSection === 'chats' && (
-                <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-400 rounded-t-full"></div>
-              )}
-              <div className="absolute inset-0 bg-blue-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200"></div>
-              <FontAwesomeIcon icon={faComments} className="relative z-10 flex-shrink-0 transition-transform duration-200 group-hover:scale-110" />
-              <span className="relative z-10 truncate">{t('chats')}</span>
-            </button>
+        {/* New Chat Primary Action */}
+        <div className="p-3.5 pb-2 shrink-0">
+          <Button
+            variant="primary"
+            size="md"
+            fullWidth
+            loading={isCreatingChat}
+            disabled={isCreatingChat}
+            onClick={() => {
+              if (!selectedGuru) {
+                setActiveTab("gurus");
+                toast("Select or add a Guru to start a conversation", {
+                  id: "select-guru-prompt",
+                });
+                return;
+              }
+              onCreateNewChat();
+              onClose();
+            }}
+            leftIcon={<MessageSquarePlus className="w-4 h-4" />}
+          >
+            {isCreatingChat ? t("creating") : t("newChat")}
+          </Button>
+        </div>
 
-            <button
-              onClick={() => handleSectionChange('tools')}
-              className={`relative flex-1 py-2.5 px-2 text-xs sm:text-sm font-medium transition-all duration-200 ease-out flex items-center justify-center gap-1.5 group overflow-hidden ${activeSection === 'tools'
-                ? 'text-white bg-orange-500/20'
-                : 'text-gray-300 hover:text-white hover:bg-orange-400/10'
-                }`}
-            >
-              {activeSection === 'tools' && (
-                <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-orange-400 rounded-t-full"></div>
-              )}
-              <div className="absolute inset-0 bg-orange-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200"></div>
-              <FontAwesomeIcon icon={faTools} className="relative z-10 flex-shrink-0 transition-transform duration-200 group-hover:scale-110" />
-              <span className="relative z-10 truncate">Tools</span>
-            </button>
-
+        {/* 4-Tab Unified Controls Switcher */}
+        <div className="px-3.5 pb-2.5 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Workspace Hub sections"
+            className="grid grid-cols-4 gap-1 rounded-xl bg-surface-subtle/85 p-1 border border-line-subtle"
+          >
+            {(
+              [
+                { id: "chats", label: t("chats"), icon: MessageSquare },
+                { id: "gurus", label: t("gurus"), icon: Sparkles },
+                { id: "tools", label: "Tools", icon: Wrench },
+                { id: "studio", label: "Studio", icon: Sliders },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(id)}
+                  className={`inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg text-[11px] font-medium transition-all ${
+                    active
+                      ? "bg-gradient-to-r from-blue-600/20 via-cyan-500/20 to-violet-500/20 text-accent border border-cyan-500/35 shadow-saas-sm font-semibold"
+                      : "text-ink-secondary hover:text-ink border border-transparent"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
           </div>
-
-        )}
-
-
-
-        {/* Collapsed Icons - Discord Style */}
-
-        {isCollapsed && (
-
-          <div className="flex flex-col items-center py-4 space-y-3">
-
-            {/* Gurus Button */}
-
-            <div className="relative group discord-tooltip" data-tooltip={`My Gurus (${gurus.length})`}>
-
-              {/* Discord-style indicator bar */}
-
-              <div className="absolute -left-3 top-1/2 transform -translate-y-1/2 w-1 bg-white rounded-r-full transition-all duration-200 ease-out group-hover:h-5 h-2 opacity-0 group-hover:opacity-100"></div>
-
-
-
-              <button
-
-                onClick={() => {
-
-                  setIsCollapsed(false);
-
-                  handleSectionChange('gurus');
-
-                }}
-
-                className="relative w-12 h-12 rounded-3xl bg-gray-700/80 hover:bg-purple-600 text-gray-300 hover:text-white transition-all duration-200 ease-out group-hover:rounded-2xl flex items-center justify-center overflow-hidden"
-
-                title={`My Gurus (${gurus.length})`}
-
-              >
-
-                {/* Discord-style background glow */}
-
-                <div className="absolute inset-0 bg-purple-500/20 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-3xl group-hover:rounded-2xl"></div>
-
-
-
-                <img src={guruLogo} alt="Guru" className="relative z-10 w-6 h-6 transition-transform duration-200 group-hover:scale-110" />
-
-              </button>
-
-            </div>
-
-
-
-            {/* Chats Button */}
-
-            <div className="relative group">
-
-              <div className="absolute -left-3 top-1/2 transform -translate-y-1/2 w-1 bg-white rounded-r-full transition-all duration-200 ease-out group-hover:h-5 h-2 opacity-0 group-hover:opacity-100"></div>
-
-
-
-              <button
-
-                onClick={() => {
-
-                  setIsCollapsed(false);
-
-                  handleSectionChange('chats');
-
-                }}
-
-                className="relative w-12 h-12 rounded-3xl bg-gray-700/80 hover:bg-blue-600 text-gray-300 hover:text-white transition-all duration-200 ease-out group-hover:rounded-2xl flex items-center justify-center overflow-hidden"
-
-                title={selectedGuru ? `${selectedGuru.name} Chats (${getChatsByGuru(selectedGuru.id).length})` : `Recent Conversations (${chatSessions.length})`}
-
-              >
-
-                <div className="absolute inset-0 bg-blue-500/20 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-3xl group-hover:rounded-2xl"></div>
-
-
-
-                <FontAwesomeIcon icon={faComments} className="relative z-10 text-lg transition-transform duration-200 group-hover:scale-110" />
-
-              </button>
-
-            </div>
-
-
-
-            {/* Tools Button */}
-
-            <div className="relative group">
-
-              <div className="absolute -left-3 top-1/2 transform -translate-y-1/2 w-1 bg-white rounded-r-full transition-all duration-200 ease-out group-hover:h-5 h-2 opacity-0 group-hover:opacity-100"></div>
-
-
-
-              <button
-
-                onClick={() => {
-
-                  setIsCollapsed(false);
-
-                  handleSectionChange('tools');
-
-                }}
-
-                className="relative w-12 h-12 rounded-3xl bg-gray-700/80 hover:bg-orange-600 text-gray-300 hover:text-white transition-all duration-200 ease-out group-hover:rounded-2xl flex items-center justify-center overflow-hidden"
-
-                title="Available Tools"
-
-              >
-
-                <div className="absolute inset-0 bg-orange-500/20 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-3xl group-hover:rounded-2xl"></div>
-
-
-
-                <FontAwesomeIcon icon={faTools} className="relative z-10 text-lg transition-transform duration-200 group-hover:scale-110" />
-
-              </button>
-
-            </div>
-
-
-
-            {/* Separator */}
-
-            <div className="w-8 h-0.5 bg-gray-600/50 rounded-full my-2"></div>
-
-
-
-            {/* New Chat Button */}
-
-            <div className="relative group">
-
-              <div className="absolute -left-3 top-1/2 transform -translate-y-1/2 w-1 bg-white rounded-r-full transition-all duration-200 ease-out group-hover:h-5 h-2 opacity-0 group-hover:opacity-100 group-disabled:opacity-0"></div>
-
-
-
-              <button
-
-                onClick={onCreateNewChat}
-
-                disabled={isCreatingChat || !selectedGuru}
-
-                className="relative w-12 h-12 rounded-3xl bg-green-600 hover:bg-green-500 text-white transition-all duration-200 ease-out group-hover:rounded-2xl flex items-center justify-center overflow-hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-green-600 disabled:hover:rounded-3xl shadow-lg hover:shadow-green-500/30"
-
-                title={!selectedGuru ? t('selectGuruFirst') : isCreatingChat ? t('creating') : t('startNewChat')}
-
-              >
-
-                {/* Discord-style background glow */}
-
-                <div className="absolute inset-0 bg-green-400/30 opacity-0 group-hover:opacity-100 group-disabled:opacity-0 transition-opacity duration-200 rounded-3xl group-hover:rounded-2xl"></div>
-
-
-
-                {/* Disabled state overlay */}
-
-                {(isCreatingChat || !selectedGuru) && (
-
-                  <div className="absolute inset-0 bg-gray-900/40 rounded-3xl"></div>
-
-                )}
-
-
-
-                <MessageSquarePlus
-
-                  size={20}
-
-                  className={`relative z-10 transition-all duration-200 group-hover:scale-110 group-disabled:scale-100 ${isCreatingChat ? 'animate-spin' : ''}`}
-
-                />
-
-              </button>
-
-            </div>
-
-          </div>
-
-        )}
-
-
-
-        {/* Content */}
-
-        {!isCollapsed && (
-
-          <div ref={contentRef} className="flex-1 overflow-y-auto overflow-x-hidden sidebar-scroll p-3 pb-6 space-y-3 min-h-0">
-
-            {/* Gurus Section */}
-
-            {activeSection === 'gurus' && (
-
-              <div ref={gurusRef} className="flex flex-col h-full space-y-4">
-
-                {/* Action Buttons */}
-
-                {showOnboarding && gurus.length === 0 && !showCreateForm && (
-
-                  <div className="bg-purple-500/10 border border-purple-400/30 text-purple-200 text-sm p-3 rounded-lg flex items-start justify-between gap-3">
-
-                    <div>
-
-                      <div className="font-semibold">Getting started</div>
-
-                      <div>Step 1: Click "Create Guru" to start.</div>
-
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto px-3.5 pb-4 space-y-4 sidebar-scroll min-h-0">
+              {/* TAB 1: CONVERSATIONS */}
+              {activeTab === "chats" && (
+                <div className="space-y-3">
+                  {/* Search Conversations */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search conversations..."
+                      aria-label="Search conversations"
+                      className="w-full h-9 pl-8 pr-8 rounded-lg bg-surface-subtle border border-line-subtle text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent transition-colors"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        aria-label="Clear search"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Empty State */}
+                  {visibleChats.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-line-subtle p-5 text-center space-y-2">
+                      <MessageSquare className="w-6 h-6 text-ink-muted mx-auto opacity-60" />
+                      <p className="text-xs font-medium text-ink">
+                        {searchQuery
+                          ? "No matching conversations"
+                          : selectedGuru
+                            ? `No chats with ${selectedGuru.name} yet`
+                            : "No conversations yet"}
+                      </p>
+                      <p className="text-[11px] text-ink-muted">
+                        {searchQuery
+                          ? "Try a different keyword or clear the filter."
+                          : "Start a new chat or pick a prompt on the welcome screen."}
+                      </p>
                     </div>
-
-                    <button
-
-                      onClick={() => { try { localStorage.setItem('guruOnboardingDismissed', 'true'); } catch { } setShowOnboarding(false); }}
-
-                      className="text-xs text-purple-300 hover:text-white underline"
-
-                    >
-
-                      Hide tips
-
-                    </button>
-
-                  </div>
-
-                )}
-
-                {!showOnboarding && gurus.length === 0 && !showCreateForm && (
-
-                  <div className="bg-purple-500/5 border border-purple-400/20 text-purple-200 text-xs p-2 rounded-lg flex items-center justify-between gap-3">
-
-                    <span>New here? You can show tips again.</span>
-
-                    <button
-
-                      onClick={() => { try { localStorage.setItem('guruOnboardingDismissed', 'false'); } catch { } setShowOnboarding(true); }}
-
-                      className="text-xs text-purple-300 hover:text-white underline"
-
-                    >
-
-                      Show tips
-
-                    </button>
-
-                  </div>
-
-                )}
-
-                {!showCreateForm && (
-
-                  <div className="flex gap-2">
-
-                    <BubblyButton
-
-                      onClick={() => setShowCreateForm(true)}
-
-                      variant="primary"
-
-                      className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 font-medium text-sm ${showOnboarding && gurus.length === 0 ? 'ring-2 ring-purple-400 shadow-purple-500/30 shadow-lg' : ''}`}
-
-                    >
-
-                      <span>Create Guru</span>
-
-                    </BubblyButton>
-
-                  </div>
-
-                )}
-
-
-
-                {/* Create New Guru Form */}
-                {showCreateForm && (
-                  <div className="bg-gradient-to-br from-purple-900/40 to-purple-800/30 backdrop-blur-sm rounded-xl p-3.5 border border-purple-400/30 shadow-xl min-w-0">
-                    <div className="flex items-center justify-between gap-2 mb-3.5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div className="w-7 h-7 bg-gradient-to-r from-purple-500 to-purple-600 rounded-lg flex items-center justify-center flex-shrink-0">
-                          <SafeImage src={guruLogo} alt="" fallbackType="guru" className="w-4 h-4" />
+                  ) : (
+                    <>
+                      {/* Pinned Conversations */}
+                      {pinnedChats.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-accent">
+                            <Pin className="w-3 h-3" />
+                            <span>Pinned</span>
+                          </div>
+                          <div className="space-y-0.5">
+                            {pinnedChats.map(renderChatRow)}
+                          </div>
                         </div>
-                        <h3 className="text-white font-semibold text-sm sm:text-base truncate">Create New Guru</h3>
-                      </div>
-                      {showOnboarding && (
-                        <button
-                          onClick={() => { try { localStorage.setItem('guruOnboardingDismissed', 'true'); } catch { } setShowOnboarding(false); }}
-                          className="text-xs text-purple-300 hover:text-white underline flex-shrink-0"
-                        >
-                          Hide tips
-                        </button>
                       )}
-                    </div>
 
-                    {/* Quick start templates - responsive horizontal snap carousel */}
-                    <div className="mb-3.5 min-w-0">
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <div className="text-purple-200 text-xs font-medium truncate">Quick start templates</div>
-                        <div className="flex items-center gap-1.5 flex-shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setShowPresets((prev) => !prev)}
-                            className="text-xs text-purple-300 hover:text-white underline"
-                          >
-                            {showPresets ? 'Hide' : 'Show'}
-                          </button>
-                          {showPresets && (
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => scrollPresets('left')}
-                                className="p-1 rounded-full bg-black/30 hover:bg-black/50 border border-purple-400/30 text-purple-200 hover:text-white transition-colors"
-                                aria-label="Previous templates"
-                              >
-                                <FontAwesomeIcon icon={faChevronLeft} className="text-[10px]" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => scrollPresets('right')}
-                                className="p-1 rounded-full bg-black/30 hover:bg-black/50 border border-purple-400/30 text-purple-200 hover:text-white transition-colors"
-                                aria-label="Next templates"
-                              >
-                                <FontAwesomeIcon icon={faChevronRight} className="text-[10px]" />
-                              </button>
+                      {/* Recent Conversations Grouped by Date */}
+                      {(
+                        ["Today", "Yesterday", "Previous"] as const
+                      ).map((bucket) => {
+                        const items = groupedRecentChats[bucket];
+                        if (!items || items.length === 0) return null;
+                        return (
+                          <div key={bucket} className="space-y-1">
+                            <div className="px-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                              {bucket}
                             </div>
-                          )}
-                        </div>
+                            <div className="space-y-0.5">
+                              {items.map(renderChatRow)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 2: MY GURUS & EXPLORE GURUS */}
+              {activeTab === "gurus" && (
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                      My Gurus ({gurus.length})
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setShowCreateForm((v) => !v)}
+                      leftIcon={<Plus className="w-3.5 h-3.5" />}
+                    >
+                      {showCreateForm ? "Close" : "Custom"}
+                    </Button>
+                  </div>
+
+                  {/* Search Gurus */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={guruSearchQuery}
+                      onChange={(e) => setGuruSearchQuery(e.target.value)}
+                      placeholder="Filter Gurus by subject or name..."
+                      aria-label="Filter Gurus"
+                      className="w-full h-9 pl-8 pr-8 rounded-lg bg-surface-subtle border border-line-subtle text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent transition-colors"
+                    />
+                    {guruSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setGuruSearchQuery("")}
+                        aria-label="Clear Guru filter"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Create Custom Guru Form */}
+                  {showCreateForm && (
+                    <form
+                      onSubmit={handleCreateGuruSubmit}
+                      className="rounded-xl border border-line-subtle bg-surface-subtle p-3.5 space-y-3"
+                    >
+                      <div className="text-xs font-semibold text-ink">
+                        Create Custom Guru
                       </div>
-
-                      {showPresets && (
-                        <div
-                          ref={presetsScrollRef}
-                          className="flex gap-2 overflow-x-auto snap-x snap-mandatory pb-1"
-                          style={{ scrollBehavior: 'smooth' }}
-                        >
-                          {guruPresets.map((p, idx) => (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => setFormData({ name: p.name, subject: p.subject, description: p.description })}
-                              className="w-full min-w-0 flex-shrink-0 snap-start group relative p-2.5 rounded-lg border border-purple-400/30 bg-white/5 hover:bg-white/10 hover:border-purple-400/60 transition-all text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/50"
-                              title={`${p.name} — ${p.subject}`}
-                              aria-label={`Use ${p.name} template`}
-                            >
-                              <div className="flex items-start gap-2.5 min-w-0">
-                                <div className="text-base leading-none flex-shrink-0 mt-0.5">{p.emoji}</div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-white text-xs sm:text-sm font-medium truncate">{p.name}</div>
-                                  <div className="text-purple-200 text-[11px] truncate">{p.subject}</div>
-                                  {p.tagline && (
-                                    <div className="text-gray-400 text-[11px] mt-0.5 line-clamp-2 break-words">{p.tagline}</div>
-                                  )}
-                                </div>
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <form onSubmit={handleCreateGuru} className="space-y-3">
-                      <div>
-                        <label className="block text-purple-200 text-xs font-medium mb-1">
-                          Guru Name *
-                        </label>
-                        {showOnboarding && gurus.length === 0 && (
-                          <p className="text-[11px] text-purple-300 mb-1">Step 2: Give your guru a clear, memorable name.</p>
-                        )}
-                        <input
-                          type="text"
-                          placeholder="Enter guru name..."
-                          value={formData.name}
-                          onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                          className={`w-full px-3 py-2 text-sm bg-white/10 border border-purple-400/30 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:border-purple-400 focus:ring-2 focus:ring-purple-400/20 transition-all ${showOnboarding && gurus.length === 0 ? 'ring-2 ring-purple-400/60' : ''}`}
-                          required
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-purple-200 text-xs font-medium mb-1">
-                          Subject/Expertise *
-                        </label>
-                        {showOnboarding && gurus.length === 0 && (
-                          <p className="text-[11px] text-purple-300 mb-1">Step 3: Specify the subject or expertise (e.g., Math, Physics, Programming).</p>
-                        )}
-                        <input
-                          type="text"
-                          placeholder="e.g., Math, Physics, Programming..."
-                          value={formData.subject}
-                          onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
-                          className={`w-full px-3 py-2 text-sm bg-white/10 border border-purple-400/30 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:border-purple-400 focus:ring-2 focus:ring-purple-400/20 transition-all ${showOnboarding && gurus.length === 0 ? 'ring-2 ring-purple-400/60' : ''}`}
-                          required
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-purple-200 text-xs font-medium mb-1">
-                          Description
-                        </label>
-                        {showOnboarding && gurus.length === 0 && (
-                          <p className="text-[11px] text-purple-300 mb-1">Step 4: Describe your guru's style and what it should help with.</p>
-                        )}
-                        <textarea
-                          placeholder="Describe your guru's personality..."
-                          value={formData.description}
-                          onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                          className={`w-full px-3 py-2 text-sm bg-white/10 border border-purple-400/30 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:border-purple-400 focus:ring-2 focus:ring-purple-400/20 transition-all resize-y min-h-[72px] max-h-36 ${showOnboarding && gurus.length === 0 ? 'ring-2 ring-purple-400/60' : ''}`}
-                          rows={3}
-                          required
-                        />
-                      </div>
-
-                      {showOnboarding && gurus.length === 0 && (
-                        <div className="text-purple-200 text-xs mt-1">Step 5: Click "Create Guru" to finish.</div>
-                      )}
-
-                      <div className="flex gap-2 pt-1">
-                        <button
+                      <Input
+                        label="Name"
+                        placeholder="e.g., Physics Mentor"
+                        value={formData.name}
+                        onChange={(e) =>
+                          setFormData({ ...formData, name: e.target.value })
+                        }
+                        required
+                      />
+                      <Input
+                        label="Subject"
+                        placeholder="e.g., Quantum Mechanics"
+                        value={formData.subject}
+                        onChange={(e) =>
+                          setFormData({ ...formData, subject: e.target.value })
+                        }
+                        required
+                      />
+                      <Textarea
+                        label="Teaching Style"
+                        placeholder="How should this Guru explain concepts?"
+                        value={formData.description}
+                        onChange={(e) =>
+                          setFormData({ ...formData, description: e.target.value })
+                        }
+                        rows={3}
+                        required
+                      />
+                      <div className="flex gap-2">
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="sm"
+                          fullWidth
                           onClick={() => setShowCreateForm(false)}
-                          className="flex-1 py-2 px-3 text-xs sm:text-sm bg-gray-600/50 hover:bg-gray-600/70 text-gray-200 rounded-lg transition-all duration-200 font-medium"
                         >
                           Cancel
-                        </button>
-                        <BubblyButton
-                          type="submit"
-                          variant="primary"
-                          className={`flex-1 py-2 px-3 text-xs sm:text-sm font-medium ${showOnboarding && gurus.length === 0 ? 'ring-2 ring-purple-400 shadow-purple-500/30 shadow-lg' : ''}`}
-                        >
-                          Create Guru
-                        </BubblyButton>
+                        </Button>
+                        <Button type="submit" variant="primary" size="sm" fullWidth>
+                          Create
+                        </Button>
                       </div>
                     </form>
-                  </div>
-                )}
+                  )}
 
-
-
-                {/* Gurus List */}
-
-                <div className={`flex flex-col ${showCreateForm ? 'flex-shrink-0' : 'flex-1'} min-h-0`}>
-
-                  <button
-
-                    onClick={toggleGuruList}
-
-                    className="flex items-center justify-between w-full text-left mb-3 text-purple-300 hover:text-white transition-all duration-200 ease-out py-2 px-2 rounded-lg hover:bg-purple-500/10 group"
-
-                  >
-
-                    <span className="text-base font-semibold transition-colors duration-200">
-
-                      My Gurus ({gurus.length})
-
-                    </span>
-
-                    <FontAwesomeIcon
-
-                      icon={isGuruListExpanded ? faChevronUp : faChevronDown}
-
-                      className="text-sm transition-transform duration-200 group-hover:scale-110"
-
-                    />
-
-                  </button>
-
-
-
-                  {isGuruListExpanded && (
-
-                    <div className="space-y-2 flex-1 overflow-y-auto overflow-x-hidden sidebar-scroll min-h-0">
-
-                      {gurus.length === 0 ? (
-
-                        <div className="text-gray-300 text-center py-4">
-
-                          <p className="text-sm">No gurus yet</p>
-
-                          <p className="text-xs">Create your first guru to get started!</p>
-
-                        </div>
-
-                      ) : (
-
-                        gurus.map((guru) => (
-
+                  {/* User Gurus List */}
+                  {filteredGurus.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-line-subtle p-4 text-center space-y-1.5">
+                      <p className="text-xs font-medium text-ink">
+                        {guruSearchQuery ? "No matching Gurus" : "No Gurus yet"}
+                      </p>
+                      <p className="text-[11px] text-ink-muted">
+                        {guruSearchQuery
+                          ? "Try another subject keyword or add a preset below."
+                          : "Create a custom Guru or launch one from Explore Gurus below."}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {filteredGurus.map((guru) => {
+                        const isSelected = selectedGuru?.id === guru.id;
+                        const grad = getSidebarGuruGradient(guru.name + guru.subject);
+                        return (
                           <div
-
                             key={guru.id}
-
-                            className={`guru-card relative backdrop-blur-sm rounded-xl p-3 border transition-all duration-200 ease-out cursor-pointer group overflow-hidden ${selectedGuru?.id === guru.id
-
-                              ? "border-purple-400/60 shadow-lg shadow-purple-500/25"
-
-                              : "border-purple-400/20 hover:border-purple-400/50 hover:bg-white/10"
-
-                              }`}
-
-                            style={{
-
-                              background: selectedGuru?.id === guru.id
-
-                                ? "linear-gradient(135deg, rgba(139, 92, 246, 0.2), rgba(124, 58, 237, 0.15))"
-
-                                : "rgba(139, 92, 246, 0.05)",
-
+                            onClick={() => {
+                              selectGuru(guru);
+                              setActiveTab("chats");
+                              onClose();
                             }}
-
-                            onClick={() => handleGuruSelect(guru)}
-
-                            title={`${guru.name}\n${guru.subject}\n${guru.description}`}
-
+                            className={`group flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-all duration-150 ${
+                              isSelected
+                                ? "bg-accent-soft border-accent/40 ring-1 ring-accent/20 shadow-saas-sm"
+                                : "bg-surface/85 border-line-subtle hover:bg-surface hover:border-accent/35 hover:-translate-y-0.5"
+                            }`}
                           >
-
-                            {/* Discord-style left indicator for selected */}
-
-                            {selectedGuru?.id === guru.id && (
-
-                              <div className="absolute left-0 top-1/2 transform -translate-y-1/2 w-1 h-8 bg-purple-400 rounded-r-full"></div>
-
-                            )}
-
-
-
-                            {/* Hover glow effect */}
-
-                            <div className="absolute inset-0 bg-purple-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-xl"></div>
-
-
-
-                            <div className="flex items-start justify-between relative z-10">
-
-                              <div className="flex-1 min-w-0">
-
-                                <div className="flex items-center gap-2 mb-1">
-
-                                  <img src={guruLogo} alt="Guru" className="w-4 h-4 flex-shrink-0 transition-transform duration-200 group-hover:scale-110" />
-
-                                  <h4 className="text-white font-medium text-sm truncate break-words transition-colors duration-200">
-
-                                    {guru.name}
-
-                                  </h4>
-
-                                </div>
-
-                                <p className="text-purple-300 text-xs truncate break-words transition-colors duration-200 group-hover:text-purple-200">
-
-                                  {guru.subject}
-
-                                </p>
-
-                                <p className="text-gray-300 text-xs mt-1 line-clamp-2 break-words transition-colors duration-200 group-hover:text-gray-200">
-
-                                  {guru.description}
-
-                                </p>
-
-                              </div>
-
-                              <div className="flex items-center gap-1 ml-2 opacity-0 group-hover:opacity-100 transition-all duration-200">
-
-                                <button
-
-                                  onClick={(e) => {
-
-                                    e.stopPropagation();
-
-                                    handleDeleteGuru(guru.id, guru.name);
-
-                                  }}
-
-                                  className="p-1.5 rounded-lg transition-all duration-200 text-gray-400 hover:text-red-400 hover:bg-red-500/10 hover:scale-110"
-
-                                  title="Delete guru"
-
-                                >
-
-                                  <FontAwesomeIcon
-
-                                    icon={faTrash}
-
-                                    size="xs"
-
-                                  />
-
-                                </button>
-
-                              </div>
-
+                            <div
+                              className={`w-8 h-8 rounded-lg bg-gradient-to-br ${grad} flex items-center justify-center shrink-0 mt-0.5 shadow-saas-sm`}
+                            >
+                              <SafeImage
+                                src={guruLogo}
+                                alt=""
+                                fallbackType="guru"
+                                className="w-4 h-4 object-contain brightness-0 invert"
+                              />
                             </div>
-
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-xs font-semibold text-ink truncate">
+                                  {guru.name}
+                                </span>
+                                {isSelected && (
+                                  <Badge variant="success" size="sm">
+                                    Active
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-accent truncate">
+                                {guru.subject}
+                              </div>
+                              <div className="text-[11px] text-ink-muted line-clamp-1 mt-0.5">
+                                {guru.description}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmModal({
+                                  isOpen: true,
+                                  type: "guru",
+                                  id: guru.id,
+                                  name: guru.name,
+                                });
+                              }}
+                              aria-label={`Delete ${guru.name}`}
+                              title="Delete Guru"
+                              className="p-1 rounded-md text-ink-muted hover:text-status-danger opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-
-                        ))
-
-                      )}
-
+                        );
+                      })}
                     </div>
-
                   )}
 
-                </div>
-
-              </div>
-
-            )}
-
-
-
-            {/* Chats Section */}
-
-            {activeSection === 'chats' && (
-
-              <div ref={chatsRef} className="flex flex-col h-full space-y-4">
-
-                {/* New Chat Button - Discord Style */}
-
-                <div className="relative group">
-
-                  <BubblyButton
-
-                    onClick={onCreateNewChat}
-
-                    disabled={isCreatingChat || !selectedGuru}
-
-                    variant="primary"
-
-                    className="w-full flex items-center justify-center py-3 px-4 font-medium text-sm transition-all duration-200 ease-out relative overflow-hidden hover:brightness-105"
-
-                  >
-
-                    {/* Discord-style shimmer effect */}
-
-                    <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out"></div>
-
-
-
-                    {/* Pulse effect for disabled state */}
-
-                    {(isCreatingChat || !selectedGuru) && (
-
-                      <div className="absolute inset-0 bg-gray-500/20 animate-pulse rounded-lg"></div>
-
-                    )}
-
-
-
-                    <FontAwesomeIcon
-
-                      icon={faPlus}
-
-                      className={`text-sm mr-3 transition-all duration-200 relative z-10 group-hover:rotate-90 group-disabled:rotate-0 ${isCreatingChat ? 'animate-spin' : ''}`}
-
-                    />
-
-                    <span className="relative z-10">{isCreatingChat ? t('creating') : t('startNewChat')}</span>
-
-                  </BubblyButton>
-
-                </div>
-
-
-
-                {/* All Chat History */}
-
-                <div className="flex flex-col flex-1 min-h-0">
-
-                  <button
-
-                    onClick={toggleChatList}
-
-                    className="flex items-center justify-between w-full text-left mb-3 text-purple-300 hover:text-white transition-all duration-200 ease-out py-2 px-2 rounded-lg hover:bg-blue-500/10 group"
-
-                  >
-
-                    <span className="text-base font-semibold transition-colors duration-200">
-
-                      {selectedGuru ? `${selectedGuru.name} ${t('chats')}` : 'Recent Conversations'} ({selectedGuru ? getChatsByGuru(selectedGuru.id).length : chatSessions.length})
-
-                    </span>
-
-                    <FontAwesomeIcon
-
-                      icon={isChatListExpanded ? faChevronUp : faChevronDown}
-
-                      className="text-sm transition-transform duration-200 group-hover:scale-110"
-
-                    />
-
-                  </button>
-
-
-
-                  {isChatListExpanded && (
-
-                    <div className="space-y-2 flex-1 overflow-y-auto overflow-x-hidden sidebar-scroll min-h-0">
-
-                      {(() => {
-
-                        // Filter chats by selected guru if one is selected
-
-                        const filteredChats = selectedGuru
-
-                          ? getChatsByGuru(selectedGuru.id)
-
-                          : chatSessions;
-
-
-
-                        if (filteredChats.length === 0) {
-
-                          return (
-
-                            <div className="text-gray-300 text-center py-8">
-
-                              {selectedGuru ? (
-
-                                <>
-
-                                  <p className="text-sm">No chat history with {selectedGuru.name}</p>
-
-                                  <p className="text-xs">Start a conversation to see your chat history here</p>
-
-                                </>
-
-                              ) : (
-
-                                <>
-
-                                  <p className="text-sm">No chat history yet</p>
-
-                                  <p className="text-xs">Select a guru and start a conversation</p>
-
-                                </>
-
-                              )}
-
-                            </div>
-
+                  {/* Explore Gurus (Quick Presets) */}
+                  <div className="pt-2 border-t border-line-subtle space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowExplorePresets((v) => !v)}
+                      className="w-full flex items-center justify-between px-1 py-1 text-xs font-semibold uppercase tracking-wider text-ink-muted hover:text-ink transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Compass className="w-3.5 h-3.5 text-accent" />
+                        Explore Gurus
+                      </span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${
+                          showExplorePresets ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+
+                    {(showExplorePresets || gurus.length === 0 || Boolean(guruSearchQuery)) && (
+                      <div className="space-y-1.5">
+                        {filteredPresets.map((preset) => {
+                          const alreadyAdded = gurus.some(
+                            (g) => g.name.toLowerCase() === preset.name.toLowerCase()
                           );
-
-                        }
-
-
-
-                        return filteredChats.slice(0, 20).map((chat) => (
-
-                          <div
-
-                            key={chat.id}
-
-                            className={`chat-card relative backdrop-blur-sm rounded-xl p-3 border transition-all duration-200 ease-out cursor-pointer group overflow-hidden ${currentChatId === chat.id
-
-                              ? "border-blue-400/60 shadow-lg shadow-blue-500/25 scale-[1.02]"
-
-                              : "border-purple-400/20 hover:border-blue-400/50 hover:bg-white/10"
-
-                              }`}
-
-                            style={{
-
-                              background: currentChatId === chat.id
-
-                                ? "linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(37, 99, 235, 0.15))"
-
-                                : "rgba(139, 92, 246, 0.05)",
-
-                            }}
-
-                            onClick={() => handleChatSelect(chat.id)}
-
-                            title={`${chat.title || `Chat ${chat.id.slice(0, 8)}`}\nWith ${chat.guru.name} • ${chat.messageCount} messages\nLast active: ${formatDate(chat.lastActivity)}`}
-
-                          >
-
-                            {/* Discord-style left indicator for active chat */}
-
-                            {currentChatId === chat.id && (
-
-                              <div className="absolute left-0 top-1/2 transform -translate-y-1/2 w-1 h-8 bg-blue-400 rounded-r-full"></div>
-
-                            )}
-
-
-
-                            {/* Hover glow effect */}
-
-                            <div className="absolute inset-0 bg-blue-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-xl"></div>
-
-
-
-                            <div className="flex items-start justify-between relative z-10">
-
-                              <div className="flex-1 min-w-0">
-
-                                <h4 className="text-white font-medium text-sm truncate break-words transition-colors duration-200">
-
-                                  {chat.title || `Chat ${chat.id.slice(0, 8)}`}
-
-                                </h4>
-
-                                <div className="flex items-center justify-between mt-1">
-
-                                  <p className="text-gray-300 text-xs transition-colors duration-200 group-hover:text-gray-200">
-
-                                    {chat.guru.name} • {chat.messageCount} messages
-
-                                  </p>
-
-                                  <p className="text-gray-400 text-xs transition-colors duration-200 group-hover:text-gray-300">
-
-                                    {formatDate(chat.lastActivity)}
-
-                                  </p>
-
-                                </div>
-
-                              </div>
-
-                              <div className="flex items-center gap-1 ml-2 opacity-0 group-hover:opacity-100 transition-all duration-200">
-
-                                <button
-
-                                  onClick={(e) => {
-
-                                    e.stopPropagation();
-
-                                    openRenameModal(chat.id, chat.title || `Chat ${chat.id.slice(0, 8)}`);
-
-                                  }}
-
-                                  className="p-1.5 rounded-lg transition-all duration-200 text-gray-400 hover:text-blue-400 hover:bg-blue-500/10 hover:scale-110"
-
-                                  title="Rename chat"
-
+                          return (
+                            <button
+                              key={preset.name}
+                              type="button"
+                              disabled={isCreatingPreset === preset.name}
+                              onClick={() => handleQuickCreatePreset(preset)}
+                              className="w-full text-left rounded-lg border border-line-subtle bg-surface hover:bg-surface-subtle hover:border-line-strong p-2.5 transition-colors disabled:opacity-50"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-ink truncate">
+                                  {preset.name}
+                                </span>
+                                <Badge
+                                  variant={alreadyAdded ? "success" : "default"}
+                                  size="sm"
                                 >
-
-                                  <FontAwesomeIcon icon={faEdit} size="xs" />
-
-                                </button>
-
-                                <button
-
-                                  onClick={(e) => {
-
-                                    e.stopPropagation();
-
-                                    handleDeleteChat(chat.id, chat.title || `Chat ${chat.id.slice(0, 8)}`);
-
-                                  }}
-
-                                  className="p-1.5 rounded-lg transition-all duration-200 text-gray-400 hover:text-red-400 hover:bg-red-500/10 hover:scale-110"
-
-                                  title="Delete chat"
-
-                                >
-
-                                  <FontAwesomeIcon
-
-                                    icon={faTrash}
-
-                                    size="xs"
-
-                                  />
-
-                                </button>
-
+                                  {alreadyAdded ? "Added" : "+ Add"}
+                                </Badge>
                               </div>
-
-                            </div>
-
-                          </div>
-
-                        ));
-
-                      })()}
-
-                    </div>
-
-                  )}
-
+                              <p className="text-[11px] text-ink-secondary line-clamp-1 mt-0.5">
+                                {preset.tagline}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
+              )}
 
-              </div>
-
-            )}
-
-
-
-            {/* Tools Section */}
-
-            {activeSection === 'tools' && (
-
-              <div ref={toolsRef} className="flex flex-col h-full space-y-4">
-
-                <div>
+              {/* TAB 3: LEARNING TOOLS */}
+              {activeTab === "tools" && (
+                <div className="space-y-3">
+                  <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Learning Tools
+                  </div>
 
                   <button
-
-                    onClick={toggleToolsList}
-
-                    className="flex items-center justify-between w-full text-left mb-3 text-purple-300 hover:text-white transition-all duration-200 ease-out py-2 px-2 rounded-lg hover:bg-orange-500/10 group"
-
+                    type="button"
+                    onClick={() => navigate("/sanskrit-decoder")}
+                    className="w-full text-left rounded-xl border border-cyan-500/30 bg-gradient-to-r from-blue-500/10 via-cyan-500/10 to-teal-500/10 hover:border-cyan-400/50 p-3 transition-all"
                   >
-
-                    <span className="text-base font-semibold transition-colors duration-200">Available Tools</span>
-
-                    <FontAwesomeIcon
-
-                      icon={isToolsExpanded ? faChevronUp : faChevronDown}
-
-                      className="text-sm transition-transform duration-200 group-hover:scale-110"
-
-                    />
-
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                        <span className="text-base text-accent-cyan">ॐ</span>
+                        Sanskrit Decoder
+                      </span>
+                      <Badge variant="success" size="sm">
+                        Live
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-ink-secondary mt-1">
+                      Eight analysis stages, supported knowledge layers, and a concept graph.
+                    </p>
                   </button>
 
-
-
-                  {isToolsExpanded && (
-
-                    <div className="space-y-2">
-
-                      {/* Sanskrit Knowledge Decoder Tool */}
-
-                      <div
-
-                        key="sanskrit-decoder"
-
-                        id="sidebar-sanskrit-decoder"
-
-                        className="relative backdrop-blur-sm rounded-xl p-3 border border-violet-500/30 hover:border-violet-400/70 transition-all duration-200 ease-out cursor-pointer group overflow-hidden hover:bg-white/10"
-
-                        style={{ background: "rgba(109, 40, 217, 0.08)" }}
-
-                        onClick={() => {
-
-                          const nav = (window as unknown as Record<string, unknown>).__sidebarNavigate as ((path: string) => void) | undefined;
-
-                          if (nav) nav("/sanskrit-decoder");
-
-                          else window.location.href = "/sanskrit-decoder";
-
-                        }}
-
-                        title="Sanskrit Knowledge Decoder — Civilizational Intelligence Engine"
-
-                      >
-
-                        <div className="absolute inset-0 bg-violet-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-xl" />
-
-                        <div className="flex items-center gap-3 relative z-10">
-
-                          <div className="text-violet-300 text-lg transition-transform duration-200 group-hover:scale-110 select-none">ॐ</div>
-
-                          <div>
-
-                            <h4 className="text-white font-semibold text-sm transition-colors duration-200">Sanskrit Decoder</h4>
-
-                            <p className="text-violet-300 text-xs transition-colors duration-200 group-hover:text-violet-200">Civilizational Knowledge Engine</p>
-
-                          </div>
-
-                          <div className="ml-auto">
-
-                            <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-violet-900/60 text-violet-300 border border-violet-700/40 font-medium">LIVE</span>
-
-                          </div>
-
-                        </div>
-
-                      </div>
-
-
-
-                      {/* AI Assistant Tool */}
-
-                      <div
-
-                        key="ai-assistant"
-
-                        className="relative backdrop-blur-sm rounded-xl p-3 border border-purple-400/20 hover:border-purple-400/50 transition-all duration-200 ease-out cursor-pointer group overflow-hidden hover:bg-white/10"
-
-                        style={{
-
-                          background: "rgba(139, 92, 246, 0.05)",
-
-                        }}
-
-                        onClick={() => toast.success("AI Assistant coming soon!")}
-
-                        title="AI Assistant - Get intelligent help with your queries and tasks"
-
-                      >
-
-                        {/* Hover glow effect */}
-
-                        <div className="absolute inset-0 bg-purple-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-xl"></div>
-
-
-
-                        <div className="flex items-center gap-3 relative z-10">
-
-                          <div className="text-purple-400 text-lg transition-transform duration-200 group-hover:scale-110">🤖</div>
-
-                          <div>
-
-                            <h4 className="text-white font-medium text-sm transition-colors duration-200">AI Assistant</h4>
-
-                            <p className="text-gray-300 text-xs transition-colors duration-200 group-hover:text-gray-200">Get help with your queries</p>
-
-                          </div>
-
-                        </div>
-
-                      </div>
-
-
-
-                      {/* Code Generator Tool */}
-
-                      <div
-
-                        key="code-generator"
-
-                        className="relative backdrop-blur-sm rounded-xl p-3 border border-purple-400/20 hover:border-green-400/50 transition-all duration-200 ease-out cursor-pointer group overflow-hidden hover:bg-white/10"
-
-                        style={{
-
-                          background: "rgba(139, 92, 246, 0.05)",
-
-                        }}
-
-                        onClick={() => toast.success("Code Generator coming soon!")}
-
-                        title="Code Generator - Generate code snippets and programming solutions"
-
-                      >
-
-                        {/* Hover glow effect */}
-
-                        <div className="absolute inset-0 bg-green-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-xl"></div>
-
-
-
-                        <div className="flex items-center gap-3 relative z-10">
-
-                          <div className="text-green-400 text-lg transition-transform duration-200 group-hover:scale-110">💻</div>
-
-                          <div>
-
-                            <h4 className="text-white font-medium text-sm transition-colors duration-200">Code Generator</h4>
-
-                            <p className="text-gray-300 text-xs transition-colors duration-200 group-hover:text-gray-200">Generate code snippets</p>
-
-                          </div>
-
-                        </div>
-
-                      </div>
-
-
-
-                      {/* Study Planner Tool */}
-
-                      <div
-
-                        key="study-planner"
-
-                        className="relative backdrop-blur-sm rounded-xl p-3 border border-purple-400/20 hover:border-blue-400/50 transition-all duration-200 ease-out cursor-pointer group overflow-hidden hover:bg-white/10"
-
-                        style={{
-
-                          background: "rgba(139, 92, 246, 0.05)",
-
-                        }}
-
-                        onClick={() => toast.success("Study Planner coming soon!")}
-
-                      >
-
-                        {/* Hover glow effect */}
-
-                        <div className="absolute inset-0 bg-blue-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-xl"></div>
-
-
-
-                        <div className="flex items-center gap-3 relative z-10">
-
-                          <div className="text-blue-400 text-lg transition-transform duration-200 group-hover:scale-110">📚</div>
-
-                          <div>
-
-                            <h4 className="text-white font-medium text-sm transition-colors duration-200">Study Planner</h4>
-
-                            <p className="text-gray-300 text-xs transition-colors duration-200 group-hover:text-gray-200">Plan your learning journey</p>
-
-                          </div>
-
-                        </div>
-
-                      </div>
-
-
-
-                      {/* Note Taking Tool */}
-
-                      <div
-
-                        key="note-taking"
-
-                        className="relative backdrop-blur-sm rounded-xl p-3 border border-purple-400/20 hover:border-yellow-400/50 transition-all duration-200 ease-out cursor-pointer group overflow-hidden hover:bg-white/10"
-
-                        style={{
-
-                          background: "rgba(139, 92, 246, 0.05)",
-
-                        }}
-
-                        onClick={() => toast.success("Note Taking coming soon!")}
-
-                      >
-
-                        {/* Hover glow effect */}
-
-                        <div className="absolute inset-0 bg-yellow-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200 rounded-xl"></div>
-
-
-
-                        <div className="flex items-center gap-3 relative z-10">
-
-                          <div className="text-yellow-400 text-lg transition-transform duration-200 group-hover:scale-110">📝</div>
-
-                          <div>
-
-                            <h4 className="text-white font-medium text-sm transition-colors duration-200">Note Taking</h4>
-
-                            <p className="text-gray-300 text-xs transition-colors duration-200 group-hover:text-gray-200">Save and organize your insights</p>
-
-                          </div>
-
-                        </div>
-
-                      </div>
-
+                  <button
+                    type="button"
+                    onClick={() => navigate("/tools")}
+                    className="w-full text-left rounded-lg border border-line-subtle bg-surface hover:bg-surface-subtle p-3 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                        <Wrench className="w-3.5 h-3.5 text-accent" />
+                        All Learning Tools
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 text-ink-muted" />
+                    </div>
+                    <p className="text-[11px] text-ink-secondary mt-1">
+                      Browse available UniGuru capabilities and tool cards.
+                    </p>
+                  </button>
+
+                  <div className="pt-2 border-t border-line-subtle space-y-1.5">
+                    <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                      Quick Studio Modes
                     </div>
 
-                  )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleWorkspaceToolPrompt(
+                          "Study Planner",
+                          "Create a structured weekly study plan with milestones, daily focus blocks, and revision checkpoints for: "
+                        )
+                      }
+                      className="w-full text-left rounded-xl border border-line-subtle bg-surface/80 hover:bg-surface hover:border-blue-500/35 p-2.5 transition-all flex items-start gap-2.5"
+                    >
+                      <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500/15 to-cyan-500/15 border border-blue-500/25 flex items-center justify-center shrink-0 mt-0.5">
+                        <Calendar className="w-3.5 h-3.5 text-accent" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-semibold text-ink">
+                          Study Planner
+                        </div>
+                        <div className="text-[11px] text-ink-muted">
+                          Build a guided revision schedule in chat
+                        </div>
+                      </div>
+                    </button>
 
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleWorkspaceToolPrompt(
+                          "Code Generator",
+                          "Write clean, well-documented code with edge cases and explanation for: "
+                        )
+                      }
+                      className="w-full text-left rounded-xl border border-line-subtle bg-surface/80 hover:bg-surface hover:border-violet-500/35 p-2.5 transition-all flex items-start gap-2.5"
+                    >
+                      <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-violet-500/15 to-blue-500/15 border border-violet-500/25 flex items-center justify-center shrink-0 mt-0.5">
+                        <Code2 className="w-3.5 h-3.5 text-accent-violet" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-semibold text-ink">
+                          Code Generator
+                        </div>
+                        <div className="text-[11px] text-ink-muted">
+                          Generate &amp; explain code with syntax highlighting
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleWorkspaceToolPrompt(
+                          "Notes",
+                          "Turn the following topic into concise, structured study notes with key definitions and formulas: "
+                        )
+                      }
+                      className="w-full text-left rounded-xl border border-line-subtle bg-surface/80 hover:bg-surface hover:border-teal-500/35 p-2.5 transition-all flex items-start gap-2.5"
+                    >
+                      <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-teal-500/15 to-sky-500/15 border border-teal-500/25 flex items-center justify-center shrink-0 mt-0.5">
+                        <FileText className="w-3.5 h-3.5 text-accent-teal" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-semibold text-ink">
+                          Notes
+                        </div>
+                        <div className="text-[11px] text-ink-muted">
+                          Organize concepts into concise study notes
+                        </div>
+                      </div>
+                    </button>
+
+                    {onToggleSources && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onToggleSources();
+                        }}
+                        className="w-full text-left rounded-xl border border-cyan-500/25 bg-gradient-to-r from-blue-500/10 to-cyan-500/10 hover:border-cyan-500/50 p-2.5 transition-all flex items-center justify-between gap-2.5"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-600/20 to-cyan-500/20 border border-cyan-500/30 flex items-center justify-center shrink-0">
+                            <BookOpen className="w-3.5 h-3.5 text-accent-cyan" />
+                          </div>
+                          <div>
+                            <div className="text-xs font-semibold text-ink">
+                              Source &amp; Context Panel
+                            </div>
+                            <div className="text-[11px] text-ink-muted">
+                              Inspect cited chunks &amp; knowledge paths
+                            </div>
+                          </div>
+                        </div>
+                        <Badge variant="cyan" size="sm">
+                          {sourcesCount}
+                        </Badge>
+                      </button>
+                    )}
+                  </div>
                 </div>
+              )}
 
+              {/* TAB 4: STUDIO THEME, PALETTE & CONTROLS */}
+              {activeTab === "studio" && (
+                <div className="space-y-4">
+                  {/* Interactive Chat Color Palette Switcher */}
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                      <Palette className="w-3.5 h-3.5 text-accent-cyan" />
+                      <span>Chat Color Theme</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {CHAT_PALETTES.map((item) => {
+                        const active = palette === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => onPaletteChange?.(item.id)}
+                            className={`text-left rounded-xl p-2.5 border transition-all ${
+                              active
+                                ? "border-cyan-500/50 bg-accent-soft shadow-saas-sm ring-1 ring-cyan-500/30"
+                                : "border-line-subtle bg-surface/75 hover:bg-surface hover:border-line-strong"
+                            }`}
+                          >
+                            <div
+                              className={`h-3.5 w-full rounded-full bg-gradient-to-r ${item.swatch} mb-2`}
+                            />
+                            <div className="text-xs font-semibold text-ink truncate">
+                              {item.label}
+                            </div>
+                            <div className="text-[10px] text-ink-muted truncate">
+                              {item.desc}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Light / Dark / System Mode */}
+                  <div className="space-y-2 pt-2 border-t border-line-subtle">
+                    <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                      Appearance Mode
+                    </div>
+                    <ThemeToggle variant="segmented" className="w-full justify-between" />
+                  </div>
+
+                  {/* Language Selector */}
+                  <div className="space-y-2 pt-2 border-t border-line-subtle">
+                    <div className="flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                      <Globe className="w-3.5 h-3.5 text-accent-cyan" />
+                      <span>Language</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { code: "en", label: "English" },
+                          { code: "hi", label: "हिंदी" },
+                          { code: "mr", label: "मराठी" },
+                        ] as const
+                      ).map(({ code, label }) => {
+                        const active = i18n.language.startsWith(code);
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            onClick={() => changeLanguage(code)}
+                            className={`py-2 px-2 rounded-xl border text-xs font-medium transition-all ${
+                              active
+                                ? "bg-gradient-to-r from-blue-600/15 to-cyan-500/15 border-cyan-500/40 text-accent font-semibold"
+                                : "border-line-subtle bg-surface/75 text-ink-secondary hover:text-ink"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Workspace Actions */}
+                  <div className="space-y-1.5 pt-2 border-t border-line-subtle">
+                    <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                      Account &amp; Workspace
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        window.dispatchEvent(new CustomEvent("restart-guru-onboarding"));
+                      }}
+                      className="w-full flex items-center justify-between rounded-xl border border-line-subtle bg-surface/75 hover:bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors"
+                    >
+                      <span>Run Guided Guru Setup</span>
+                      <ChevronRight className="w-3.5 h-3.5 text-ink-muted" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="w-full flex items-center justify-center gap-2 rounded-xl border border-status-danger/30 bg-status-danger-soft hover:opacity-90 px-3 py-2 text-xs font-semibold text-status-danger transition-opacity"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Profile & Settings Footer */}
+            <div className="p-3 border-t border-line-subtle bg-gradient-to-r from-blue-500/[0.08] via-cyan-500/[0.06] to-violet-500/[0.08] shrink-0 space-y-1.5">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenSettings?.("profile");
+                  }}
+                  className="flex-1 min-w-0 flex items-center gap-2.5 p-2 rounded-xl hover:bg-surface/80 transition-colors text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 via-cyan-500 to-violet-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                    {userInitials || "U"}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-ink truncate">
+                      {user?.name || "UniGuru Learner"}
+                    </div>
+                    <div className="text-[11px] text-ink-muted truncate">
+                      {user?.email || "Profile & Preferences"}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenSettings?.("preferences");
+                  }}
+                  aria-label="Open Settings"
+                  title="Settings"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-secondary hover:text-ink hover:bg-surface transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent shrink-0"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
               </div>
+            </div>
+      </aside>
 
-            )}
-
-          </div>
-
-        )}
-
-      </div>
-
-
-
-      {/* Confirmation Modal */}
-
+      {/* Modals */}
       <ConfirmationModal
-
         isOpen={confirmModal.isOpen}
-
         onClose={() => setConfirmModal({ ...confirmModal, isOpen: false })}
-
-        onConfirm={confirmDelete}
-
-        title={`Delete ${confirmModal.type === 'guru' ? 'Guru' : 'Chat'}`}
-
+        onConfirm={handleConfirmDelete}
+        title={`Delete ${confirmModal.type === "guru" ? "Guru" : "Conversation"}`}
         message={`Are you sure you want to delete "${confirmModal.name}"? This action cannot be undone.`}
-
         confirmText="Delete"
-
         cancelText="Cancel"
-
         type="danger"
-
       />
-
-
-
-      {/* Rename Modal */}
 
       <RenameModal
-
         isOpen={renameModal.isOpen}
-
-        onClose={closeRenameModal}
-
+        onClose={() => setRenameModal({ isOpen: false, chatId: "", currentName: "" })}
         onConfirm={handleRenameChat}
-
-        title="Rename Chat"
-
+        title="Rename Conversation"
         currentName={renameModal.currentName}
-
-        placeholder="Enter new chat name..."
-
+        placeholder="Enter new conversation title..."
         confirmText="Rename"
-
         cancelText="Cancel"
-
       />
-
     </>
-
   );
-
 };
-
-
 
 export default LeftSidebar;

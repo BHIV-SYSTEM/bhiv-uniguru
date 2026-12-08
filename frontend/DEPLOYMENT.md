@@ -32,6 +32,10 @@ MDU validation is an optional ecosystem integration, not a startup dependency fo
 
 Use `backend/.env.example` as a template. Local demo authentication is disabled by default; it can only be enabled explicitly with `UNIGURU_DEMO_AUTH_ENABLED=true` outside production. The normal local frontend API default remains `http://127.0.0.1:8000`.
 
+The Sanskrit decoder uses the same API service, mounted under `/v2`: runtime health is `GET /v2/health` and decoding is `POST /v2/runtime/sanskrit/decode`. Set `VITE_SANSKRIT_API_URL` to override the decoder API base; otherwise the frontend uses `VITE_API_BASE_URL` (or `VITE_API_URL`) before falling back to the local Vite `/v2` proxy.
+
+For the HTTPS Vercel frontend, the configured API base must itself be an HTTPS origin serving these routes, and `UNIGURU_CORS_ORIGINS` must include `https://uni-guru.vercel.app`. A plain-HTTP API origin is blocked by browsers as mixed content.
+
 ## Verification
 
 After deployment, verify the UI URL, authentication, a chat query, browser CORS preflight/API response, durable history after service restart, and user-to-user access denial. Store timestamped results with the deployed commit and version in the Buyer Evidence Pack.

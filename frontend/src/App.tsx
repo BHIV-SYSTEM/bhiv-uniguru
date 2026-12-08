@@ -7,6 +7,7 @@ import LoginPage from "./routes/LoginPage";
 import SignupPage from "./routes/SignupPage";
 import ForgotPasswordPage from "./routes/ForgotPasswordPage";
 import ResetPasswordPage from "./routes/ResetPasswordPage";
+import DashboardPage from "./routes/DashboardPage";
 import ToolsPage from "./routes/ToolsPage";
 import SanskritDecoderPage from "./routes/SanskritDecoderPage";
 import AboutPage from "./routes/AboutPage";
@@ -23,14 +24,10 @@ import { useAuth } from "./context/AuthContext";
 import toast from "react-hot-toast";
 
 // Wrapper component for ChatPage that handles chat creation
-const ChatPageWrapper: React.FC<{
-  isChatStarted: boolean;
-}> = ({ isChatStarted }) => {
+const ChatPageWrapper: React.FC = () => {
   const { selectedGuru } = useGuru();
   const { createNewChatManually } = useChat();
-  const { logout } = useAuth();
   const [isCreatingChat, setIsCreatingChat] = useState(false);
-  const navigate = useNavigate();
 
   const handleCreateNewChat = async () => {
     if (!selectedGuru) {
@@ -57,21 +54,8 @@ const ChatPageWrapper: React.FC<{
     }
   };
 
-  const handleLogout = async () => {
-    await logout(navigate);
-  };
-
   return (
-    <div className="relative h-screen overflow-hidden">
-      <div className="fixed inset-0 z-0">
-        <StarsCanvas />
-      </div>
-      <Navbar
-        onLogout={handleLogout}
-        isChatStarted={isChatStarted}
-        onCreateNewChat={handleCreateNewChat}
-        isCreatingChat={isCreatingChat}
-      />
+    <div className="relative h-[100dvh] overflow-hidden">
       <ChatPage
         onCreateNewChat={handleCreateNewChat}
         isCreatingChat={isCreatingChat}
@@ -111,7 +95,7 @@ function App() {
   };
 
   return (
-    <div className="min-h-screen bg-black">
+    <div className="min-h-screen bg-canvas text-ink transition-colors duration-200">
       <AppInitializer>
         <Routes>
         <Route
@@ -140,16 +124,31 @@ function App() {
           element={
             <ProtectedRoute isLoggedIn={isLoggedIn}>
               <div className="relative min-h-screen">
-                <div className="fixed inset-0 z-0">
+                <div className="fixed inset-0 z-0 pointer-events-none">
                   <StarsCanvas />
                 </div>
                 <Navbar
                   onLogout={handleLogout}
                   isChatStarted={isChatStarted}
                 />
-                <div className="pt-16">
-                  <ToolsPage />
+                <ToolsPage />
+              </div>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/dashboard"
+          element={
+            <ProtectedRoute isLoggedIn={isLoggedIn}>
+              <div className="relative min-h-screen">
+                <div className="fixed inset-0 z-0 pointer-events-none">
+                  <StarsCanvas />
                 </div>
+                <Navbar
+                  onLogout={handleLogout}
+                  isChatStarted={isChatStarted}
+                />
+                <DashboardPage />
               </div>
             </ProtectedRoute>
           }
@@ -158,7 +157,12 @@ function App() {
           path="/sanskrit-decoder"
           element={
             <ProtectedRoute isLoggedIn={isLoggedIn}>
-              <SanskritDecoderPage />
+              <div className="relative min-h-screen">
+                <div className="fixed inset-0 z-0 pointer-events-none">
+                  <StarsCanvas />
+                </div>
+                <SanskritDecoderPage />
+              </div>
             </ProtectedRoute>
           }
         />
@@ -166,9 +170,7 @@ function App() {
           path="/chatpage"
           element={
             <ProtectedRoute isLoggedIn={isLoggedIn}>
-              <ChatPageWrapper
-                isChatStarted={isChatStarted}
-              />
+              <ChatPageWrapper />
             </ProtectedRoute>
           }
         />
@@ -176,48 +178,61 @@ function App() {
           path="/about"
           element={
             <div className="relative min-h-screen">
-              <div className="fixed inset-0 z-0">
+              <div className="fixed inset-0 z-0 pointer-events-none">
                 <StarsCanvas />
               </div>
-              {/* Hide navbar on mobile for about page */}
-              <div className="hidden md:block">
-                <Navbar
-                  onLogout={handleLogout}
-                  isChatStarted={isChatStarted}
-                />
-              </div>
-              <div className="pt-0 md:pt-16">
-                <AboutPage />
-              </div>
+              <Navbar
+                onLogout={handleLogout}
+                isChatStarted={isChatStarted}
+              />
+              <AboutPage />
             </div>
           }
         />
-        <Route path="/demo" element={<BubblyButtonDemo />} />
+        <Route
+          path="/demo"
+          element={
+            <div className="relative min-h-screen">
+              <div className="fixed inset-0 z-0 pointer-events-none">
+                <StarsCanvas />
+              </div>
+              <Navbar
+                onLogout={handleLogout}
+                isChatStarted={isChatStarted}
+              />
+              <BubblyButtonDemo />
+            </div>
+          }
+        />
 
         {/* 404 NotFound - Catch all unmatched routes */}
         <Route
           path="*"
           element={
             <div className="relative min-h-screen">
-              <div className="fixed inset-0 z-0">
-                <StarsCanvas />
-              </div>
               <NotFoundPage />
             </div>
           }
         />
       </Routes>
 
-      {/* Toast Notifications */}
+      {/* Toast Notifications — top-right below navbar so it never overlaps Mitra or mobile chat composer */}
       <Toaster
-        position="bottom-right"
+        position="top-right"
+        containerStyle={{
+          top: 76,
+          right: 16,
+          zIndex: 99999,
+        }}
         toastOptions={{
           duration: 4000,
           style: {
-            background: '#1f2937',
-            color: '#f9fafb',
-            border: '1px solid #374151',
-            borderRadius: '8px',
+            background: 'var(--bg-surface-elevated)',
+            color: 'var(--text-primary)',
+            border: '1px solid var(--border-subtle)',
+            borderRadius: '12px',
+            boxShadow: 'var(--shadow-md)',
+            fontSize: '0.875rem',
           },
           success: {
             iconTheme: {

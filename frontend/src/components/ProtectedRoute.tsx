@@ -1,5 +1,5 @@
-import React from "react";
-import { Navigate } from "react-router-dom";
+import React, { useEffect } from "react";
+import { Navigate, useLocation } from "react-router-dom";
 import LoadingSpinner from "./LoadingSpinner";
 import StarsCanvas from "./StarBackground";
 import { useAuth } from "../context/AuthContext";
@@ -10,22 +10,32 @@ interface ProtectedRouteProps {
   isLoggedIn: boolean;
 }
 
+const RedirectToLogin: React.FC = () => {
+  const location = useLocation();
+
+  useEffect(() => {
+    toast.error("Please sign in to access this page.", { id: "auth-required" });
+  }, []);
+
+  const fromPath = `${location.pathname}${location.search}`;
+  return <Navigate to="/login" state={{ from: fromPath }} replace />;
+};
+
 const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, isLoggedIn }) => {
   const { isAuthLoading } = useAuth();
 
-  // Show loading screen while checking authentication
   if (isAuthLoading) {
     return (
-      <div className="fixed inset-0 z-50 bg-black/80">
+      <div className="fixed inset-0 z-50 bg-canvas">
         <div className="fixed inset-0 z-0">
           <StarsCanvas />
         </div>
-        <div className="relative z-10 flex items-center justify-center min-h-screen" style={{ minHeight: '100dvh' }}>
-          <div className="bg-glass-card backdrop-blur-xl rounded-xl p-8 border border-glass-border shadow-glass">
+        <div className="relative z-10 flex items-center justify-center min-h-[100dvh]">
+          <div className="bg-surface rounded-xl p-8 border border-line-subtle shadow-saas-md">
             <LoadingSpinner
               size="large"
-              variant="gradient-ring"
-              text="Verifying authentication..."
+              variant="default"
+              text="Verifying session…"
             />
           </div>
         </div>
@@ -33,11 +43,8 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, isLoggedIn })
     );
   }
 
-  // Redirect to login if not authenticated
   if (!isLoggedIn) {
-    // Inform the user why they were redirected
-    toast.error("Please log in to continue.", { id: "auth-required" });
-    return <Navigate to="/login" replace />;
+    return <RedirectToLogin />;
   }
 
   return <>{children}</>;

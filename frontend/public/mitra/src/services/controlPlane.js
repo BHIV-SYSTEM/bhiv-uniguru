@@ -450,12 +450,19 @@ export class ControlPlane {
           eventBus.emit('runtime.executing', { capability: 'Samachar Scraper', engine: 'TANTRA' });
           eventBus.emit('capability.started', { capability: 'samachar', timestamp: new Date().toLocaleTimeString() });
 
-          const scrapeMicroserviceUrl = (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))
-            ? 'http://localhost:5001/api/scrape'
-            : '/api/scrape';
+          const configuredWhatsAppUrl =
+            typeof window !== 'undefined'
+              ? (window.__WHATSAPP_SERVICE_URL || '')
+              : '';
+          const scrapeMicroserviceUrl = configuredWhatsAppUrl
+            ? `${configuredWhatsAppUrl.replace(/\/+$/, '')}/api/scrape`
+            : '';
 
           let scrapeResp = null;
           try {
+            if (!scrapeMicroserviceUrl) {
+              throw new Error('Scrape microservice is not configured');
+            }
             scrapeResp = await fetch(scrapeMicroserviceUrl, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -463,11 +470,7 @@ export class ControlPlane {
               signal: AbortSignal.timeout(12000)
             });
           } catch (netErr) {
-            scrapeResp = await fetch('http://localhost:5001/api/scrape', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ url: matchUrl })
-            }).catch(() => null);
+            scrapeResp = null;
           }
 
           if (scrapeResp && scrapeResp.ok) {

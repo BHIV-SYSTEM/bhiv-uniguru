@@ -6,8 +6,9 @@
  *   POST /v2/runtime/sanskrit/graph/traverse → traverse_concept_graph()
  *
  * Vijay's runtime API (backend/service/uniguru_runtime_api.py) serves these endpoints.
- * The backend URL is read from VITE_SANSKRIT_API_URL (defaults to the same origin as
- * the main API, port 8001 for the runtime API in local dev).
+ * The runtime is mounted by backend/main.py on the primary UniGuru API under /v2.
+ * In development Vite proxies /v2 to port 8000; production builds use the
+ * configured API base URL or the deployment's same-origin reverse proxy.
  */
 
 import axios from "axios";
@@ -17,18 +18,17 @@ import type {
 } from "../types/sanskrit";
 
 // ── URL resolution ─────────────────────────────────────────────────────────────
-// Primary: VITE_SANSKRIT_API_URL (points to uniguru_runtime_api.py, typically :8001)
-// Fallback: VITE_API_URL with port shifted to 8001
-// Dev default: http://localhost:8001
+// VITE_SANSKRIT_API_URL is the explicit decoder API override. Otherwise prefer the
+// shared API base used by the rest of the frontend; relative URLs use the local Vite
+// proxy or a same-origin production reverse proxy.
 const RUNTIME_API_BASE = (() => {
   const explicit = (import.meta.env?.VITE_SANSKRIT_API_URL as string | undefined)?.trim();
   if (explicit) return explicit.replace(/\/$/, "");
-  const mainApi = (import.meta.env?.VITE_API_URL as string | undefined)?.trim();
-  if (mainApi) {
-    // If the main API is e.g. http://localhost:8000, try port 8001 for the runtime API
-    return mainApi.replace(/:\d+$/, ":8001").replace(/\/$/, "");
-  }
-  return "http://localhost:8001";
+  const mainApi =
+    (import.meta.env?.VITE_API_BASE_URL as string | undefined)?.trim() ||
+    (import.meta.env?.VITE_API_URL as string | undefined)?.trim();
+  if (mainApi) return mainApi.replace(/\/$/, "");
+  return "";
 })();
 
 const client = axios.create({
@@ -94,12 +94,36 @@ export async function traverseConceptGraph(
 export async function checkDecoderHealth(): Promise<{
   online: boolean;
   baseUrl: string;
+  message?: string;
 }> {
   try {
-    await client.get("/health", { timeout: 5_000 });
-    return { online: true, baseUrl: RUNTIME_API_BASE };
-  } catch {
-    return { online: false, baseUrl: RUNTIME_API_BASE };
+    const response = await client.get<{
+      status?: string;
+      service?: string;
+      capabilities?: string[];
+    }>("/v2/health", { timeout: 5_000 });
+    const isDecoderRuntime = Boolean(
+      response.data?.status === "ok" &&
+        response.data?.capabilities?.includes("sanskrit_decoder")
+    );
+    return {
+      online: isDecoderRuntime,
+      baseUrl: RUNTIME_API_BASE || window.location.origin,
+      message: isDecoderRuntime
+        ? undefined
+        : "The API responded, but the Sanskrit decoder runtime is not mounted.",
+    };
+  } catch (error) {
+    const message = axios.isAxiosError(error)
+      ? error.response
+        ? `Runtime health check returned HTTP ${error.response.status}.`
+        : "Unable to reach the UniGuru runtime. Check the API base URL, CORS allowlist, and runtime deployment."
+      : "Unable to check the UniGuru runtime.";
+    return {
+      online: false,
+      baseUrl: RUNTIME_API_BASE || window.location.origin,
+      message,
+    };
   }
 }
 

@@ -6,9 +6,10 @@ const isRemoteOrNgrok = typeof window !== "undefined" && (
   window.location.hostname.includes("ngrok") ||
   (window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1")
 );
-const API_BASE_URL = isRemoteOrNgrok
+const API_BASE_URL = import.meta.env.DEV
   ? ""
-  : (import.meta.env.VITE_API_BASE_URL || "http://localhost:8000");
+  : import.meta.env.VITE_API_BASE_URL?.trim() ||
+    (isRemoteOrNgrok ? "" : "http://localhost:8000");
 axios.defaults.baseURL = API_BASE_URL;
 axios.defaults.withCredentials = true;
 
@@ -48,7 +49,15 @@ axios.interceptors.request.use(
 axios.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    const requestUrl = String(error.config?.url || '');
+    const isAuthCredentialEndpoint =
+      requestUrl.includes('/user/login') ||
+      requestUrl.includes('/user/signup') ||
+      requestUrl.includes('/auth/google') ||
+      requestUrl.includes('/user/forgot-password') ||
+      requestUrl.includes('/user/reset-password');
+
+    if (error.response?.status === 401 && !isAuthCredentialEndpoint) {
       // Token might be expired or invalid
       localStorage.removeItem('token');
       delete axios.defaults.headers.common['Authorization'];
@@ -71,12 +80,12 @@ axios.interceptors.response.use(
             toast.error('Your session has expired. Please log in again.', { id: 'auth-expired' });
           }
         });
-      } catch { }
+      } catch {
+        // Ignore toast notification failures inside interceptor
+      }
 
       if (!onAuthPage) {
         console.log('Token expired, consider redirecting to login.');
-        // Optionally navigate to login here if desired
-        // window.location.href = '/login';
       }
     }
     return Promise.reject(error);

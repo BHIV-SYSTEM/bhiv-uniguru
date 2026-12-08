@@ -71,16 +71,16 @@ const AppInitializer: React.FC<AppInitializerProps> = ({ children }) => {
   // Show full screen loader when initializing
   if (showFullScreenLoader) {
     return (
-      <div className="fixed inset-0 z-50 bg-black">
+      <div className="fixed inset-0 z-50 bg-canvas">
         <div className="fixed inset-0 z-0">
           <StarsCanvas />
         </div>
-        <div className="relative z-10 flex items-center justify-center min-h-screen">
-          <div className="bg-glass-card backdrop-blur-xl rounded-xl p-8 border border-glass-border shadow-glass">
+        <div className="relative z-10 flex items-center justify-center min-h-[100dvh]">
+          <div className="bg-surface rounded-xl p-8 border border-line-subtle shadow-saas-md">
             <LoadingSpinner
-              size="xl"
-              variant="gradient-ring"
-              text="Initializing UniGuru..."
+              size="large"
+              variant="default"
+              text="Initializing UniGuru…"
             />
           </div>
         </div>

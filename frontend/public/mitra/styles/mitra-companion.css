@@ -721,11 +721,125 @@ mitra-companion[hide-fab="true"] #mitra-shell {
 
 .chat-text-body {
   flex: 0 1 auto;
-  white-space: pre-wrap;
+  white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-word;
   min-width: 0;
+  width: 100%;
 }
+
+/* Rich Markdown & Code Block rendering inside MITRA */
+.mitra-md-p {
+  margin: 0 0 6px 0;
+  line-height: 1.5;
+}
+.mitra-md-p:last-child {
+  margin-bottom: 0;
+}
+.mitra-md-h {
+  font-weight: 700;
+  color: #f3f2ff;
+  margin: 10px 0 4px 0;
+}
+.mitra-md-h1 { font-size: 14.5px; }
+.mitra-md-h2 { font-size: 13.5px; border-bottom: 1px solid rgba(255, 255, 255, 0.1); padding-bottom: 3px; }
+.mitra-md-h3, .mitra-md-h4 { font-size: 12.5px; color: #c4b5fd; }
+.mitra-md-list {
+  margin: 4px 0 8px 0;
+  padding-left: 18px;
+}
+.mitra-md-list li {
+  margin: 2px 0;
+  line-height: 1.45;
+}
+.mitra-md-quote {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-left: 3px solid #8b5cf6;
+  background: rgba(139, 92, 246, 0.12);
+  border-radius: 0 6px 6px 0;
+  color: #e4e4e7;
+}
+.mitra-md-hr {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  margin: 8px 0;
+}
+.mitra-md-link {
+  color: #a5b4fc;
+  text-decoration: underline;
+}
+.mitra-inline-code {
+  background: rgba(255, 255, 255, 0.12);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12px;
+}
+.mitra-code-block {
+  margin: 8px 0;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0b0e17;
+  overflow: hidden;
+  max-width: 100%;
+}
+.mitra-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+}
+.mitra-code-lang {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #c4b5fd;
+  font-weight: 600;
+}
+.mitra-copy-code-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mitra-copy-code-btn:hover {
+  background: rgba(139, 92, 246, 0.35);
+}
+.mitra-copy-code-btn.copied {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.mitra-code-pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  white-space: pre !important;
+  word-break: normal !important;
+  overflow-wrap: normal !important;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #e2e8f0;
+}
+.mitra-code-pre,
+.mitra-code-pre code,
+.mitra-code-pre span {
+  white-space: pre !important;
+  word-break: normal !important;
+  overflow-wrap: normal !important;
+}
+.mitra-hl-keyword { color: #c084fc; font-weight: 600; }
+.mitra-hl-string { color: #86efac; }
+.mitra-hl-comment { color: #64748b; font-style: italic; }
+.mitra-hl-number { color: #fbbf24; }
 
 .mitra-speaker-btn {
   background: none;
@@ -1219,13 +1333,25 @@ mitra-companion[hide-fab="true"] #mitra-shell {
 /* Mobile Readiness */
 @media (max-width: 600px) {
   #mitra-shell.floating {
-    bottom: 16px;
-    right: 16px;
+    bottom: 12px;
+    right: 12px;
+  }
+
+  .mitra-fab {
+    width: 48px;
+    height: 48px;
+  }
+
+  .mitra-online-indicator {
+    width: 11px;
+    height: 11px;
+    bottom: 2px;
+    right: 2px;
   }
 
   .mitra-window {
-    width: calc(100vw - 32px);
-    height: calc(100vh - 100px);
+    width: calc(100vw - 24px);
+    height: calc(100dvh - 88px);
     max-height: none;
   }
 

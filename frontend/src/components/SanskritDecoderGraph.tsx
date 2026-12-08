@@ -284,10 +284,10 @@ const SanskritDecoderGraph = ({
         ref={svgRef}
         width={width}
         height={height}
-        className="w-full rounded-xl"
+        className="w-full rounded-xl border border-line-subtle shadow-inner"
         style={{
           background:
-            "linear-gradient(135deg,#0d0d1a 0%,#0f172a 100%)",
+            "linear-gradient(135deg, #060919 0%, #0C1536 55%, #11193D 100%)",
         }}
         viewBox={`0 0 ${width} ${height}`}
       >
@@ -438,7 +438,7 @@ const SanskritDecoderGraph = ({
       {/* Hover tooltip */}
       {tooltip && (
         <div
-          className="absolute z-50 bg-gray-900 border border-purple-700/60 rounded-lg px-3 py-2 text-xs text-white shadow-xl pointer-events-none"
+          className="absolute z-50 bg-surface border border-accent/35 rounded-xl px-3 py-2 text-xs text-ink shadow-xl pointer-events-none"
           style={{
             left: Math.min(
               tooltip.x + 10,
@@ -448,15 +448,15 @@ const SanskritDecoderGraph = ({
             maxWidth: 200,
           }}
         >
-          <div className="font-bold text-purple-300">
+          <div className="font-semibold text-accent">
             {tooltip.node.label}
           </div>
 
-          <div className="text-gray-400 mt-0.5 capitalize">
+          <div className="text-ink-secondary mt-0.5 capitalize">
             {tooltip.node.type.replace(/_/g, " ")}
           </div>
 
-          <div className="text-gray-500 mt-0.5 text-xs truncate">
+          <div className="text-ink-muted mt-0.5 text-xs truncate">
             {typeof tooltip.node.provenance === "string"
               ? tooltip.node.provenance
               : JSON.stringify(
@@ -467,7 +467,7 @@ const SanskritDecoderGraph = ({
       )}
 
       {/* Legend */}
-      <div className="flex flex-wrap gap-2 mt-2 px-1">
+      <div className="flex flex-wrap gap-2.5 mt-3 px-1">
         {Object.entries(NODE_COLORS)
           .filter(([type]) =>
             rawNodes.some(
@@ -477,7 +477,7 @@ const SanskritDecoderGraph = ({
           .map(([type, palette]) => (
             <div
               key={type}
-              className="flex items-center gap-1"
+              className="flex items-center gap-1.5"
             >
               <div
                 className="w-2.5 h-2.5 rounded-full border"
@@ -487,7 +487,7 @@ const SanskritDecoderGraph = ({
                 }}
               />
 
-              <span className="text-gray-400 text-xs capitalize">
+              <span className="text-ink-secondary text-xs capitalize">
                 {type.replace(/_/g, " ")}
               </span>
             </div>

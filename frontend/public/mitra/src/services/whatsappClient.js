@@ -13,15 +13,17 @@ import { eventBus } from './eventBus.js';
 
 class WhatsAppClient {
   constructor() {
-    this.serviceUrl = (typeof window !== 'undefined' && window.__WHATSAPP_SERVICE_URL) || 'http://localhost:5001';
+    this.serviceUrl = this._resolveConfiguredUrl();
     this.socket = null;
     this.listeners = new Set();
     this.notificationListeners = new Set();
     this.socketScriptLoading = false;
 
     this.state = {
-      status: 'DISCONNECTED',
-      message: 'WhatsApp Web not connected.',
+      status: this.isConfigured() ? 'DISCONNECTED' : 'DISABLED',
+      message: this.isConfigured()
+        ? 'WhatsApp Web not connected.'
+        : 'WhatsApp Web service is not configured for this environment.',
       isReady: false,
       userInfo: null,
       qrDataUrl: null,
@@ -32,8 +34,42 @@ class WhatsAppClient {
     };
   }
 
+  _resolveConfiguredUrl() {
+    const windowUrl =
+      typeof window !== 'undefined' && typeof window.__WHATSAPP_SERVICE_URL === 'string'
+        ? window.__WHATSAPP_SERVICE_URL
+        : '';
+    const attrUrl =
+      typeof document !== 'undefined'
+        ? (document.querySelector('mitra-companion')?.getAttribute('whatsapp-service-url') || '')
+        : '';
+    const envUrl =
+      typeof import.meta !== 'undefined' && import.meta.env?.VITE_WHATSAPP_SERVICE_URL
+        ? String(import.meta.env.VITE_WHATSAPP_SERVICE_URL)
+        : '';
+    const raw = (windowUrl || attrUrl || envUrl || '').trim();
+    return raw.replace(/\/+$/, '');
+  }
+
   getServiceUrl() {
+    if (!this.serviceUrl) {
+      this.serviceUrl = this._resolveConfiguredUrl();
+    }
     return this.serviceUrl.replace(/\/+$/, '');
+  }
+
+  isConfigured() {
+    const url = this.getServiceUrl();
+    if (!url) return false;
+    if (typeof window !== 'undefined') {
+      const host = window.location.hostname;
+      const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+      const pointsToLocal = /\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(url);
+      if (!isLocalHost && pointsToLocal) {
+        return false;
+      }
+    }
+    return true;
   }
 
   getState() {
@@ -80,7 +116,7 @@ class WhatsAppClient {
    * Load Socket.IO client library dynamically if not already loaded on window.io
    */
   async ensureSocketIo() {
-    if (typeof window === 'undefined') return false;
+    if (typeof window === 'undefined' || !this.isConfigured()) return false;
     if (window.io) return true;
 
     if (this.socketScriptLoading) {
@@ -100,7 +136,7 @@ class WhatsAppClient {
 
     this.socketScriptLoading = true;
 
-    // Try loading from local microservice first, then CDN fallback
+    // Try loading from configured microservice first, then CDN fallback
     const urls = [
       `${this.getServiceUrl()}/socket.io/socket.io.js`,
       'https://cdn.socket.io/4.7.2/socket.io.min.js'
@@ -133,6 +169,12 @@ class WhatsAppClient {
    * Fetch current status from REST API endpoint
    */
   async syncStatus() {
+    if (!this.isConfigured()) {
+      this.state.status = 'DISABLED';
+      this.state.message = 'WhatsApp Web service is not configured.';
+      this.notify();
+      return this.getState();
+    }
     try {
       const res = await fetch(`${this.getServiceUrl()}/api/whatsapp/status`);
       if (res.ok) {
@@ -155,9 +197,15 @@ class WhatsAppClient {
   }
 
   /**
-   * Connect to Socket.IO backend on http://localhost:5001
+   * Connect to configured Socket.IO backend (disabled when unconfigured)
    */
   async connect() {
+    if (!this.isConfigured()) {
+      this.state.status = 'DISABLED';
+      this.state.message = 'WhatsApp Web service is not configured.';
+      this.notify();
+      return;
+    }
     await this.syncStatus();
 
     const hasIo = await this.ensureSocketIo();
@@ -341,6 +389,12 @@ class WhatsAppClient {
    * Start WhatsApp Web client & request QR stream
    */
   initWhatsApp() {
+    if (!this.isConfigured()) {
+      this.state.status = 'DISABLED';
+      this.state.message = 'WhatsApp Web service is not configured.';
+      this.notify();
+      return;
+    }
     this.connect();
     if (this.socket) {
       this.state.status = 'INITIALIZING';
@@ -356,6 +410,9 @@ class WhatsAppClient {
    * Feature 2: Request Phone Pairing Code (8-digit OTP)
    */
   requestPairingCode(phoneNumber) {
+    if (!this.isConfigured()) {
+      return Promise.reject(new Error('WhatsApp Web service is not configured.'));
+    }
     this.connect();
     return new Promise((resolve, reject) => {
       if (this.socket && this.socket.connected) {
@@ -408,6 +465,9 @@ class WhatsAppClient {
    * Feature 1: Multi-field Contact Search (name, pushname, shortName, number)
    */
   searchContacts(query) {
+    if (!this.isConfigured()) {
+      return Promise.resolve([]);
+    }
     return new Promise((resolve, reject) => {
       if (this.socket && this.socket.connected) {
         this.socket.emit('search_contacts', query, (resp) => {
@@ -430,6 +490,9 @@ class WhatsAppClient {
    * Fetch/Refresh full contact list
    */
   refreshContacts() {
+    if (!this.isConfigured()) {
+      return Promise.resolve([]);
+    }
     return new Promise((resolve, reject) => {
       if (this.socket && this.socket.connected) {
         this.socket.emit('get_contacts', (resp) => {
@@ -458,6 +521,9 @@ class WhatsAppClient {
    * Send WhatsApp message to recipient phone number
    */
   sendMessage(to, message) {
+    if (!this.isConfigured()) {
+      return Promise.reject(new Error('WhatsApp Web service is not configured.'));
+    }
     return new Promise((resolve, reject) => {
       if (this.socket && this.socket.connected) {
         this.socket.emit('send_message', { to, message: message.trim() }, (resp) => {
@@ -513,6 +579,9 @@ class WhatsAppClient {
    * Disconnect active WhatsApp session
    */
   disconnectSession() {
+    if (!this.isConfigured()) {
+      return Promise.resolve(true);
+    }
     return new Promise((resolve) => {
       if (this.socket && this.socket.connected) {
         this.socket.emit('disconnect_session', (resp) => {

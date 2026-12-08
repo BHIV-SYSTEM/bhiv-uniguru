@@ -53,6 +53,18 @@ type Guru = {
   userid: string;
 };
 
+const loadUserGurus = async (): Promise<Guru[]> => {
+  try {
+    return (await fetchUserGurus()) || [];
+  } catch (error) {
+    console.warn(
+      "Unable to load Gurus after authentication; continuing with an empty list.",
+      error
+    );
+    return [];
+  }
+};
+
 type UserAuth = {
   isLoggedIn: boolean;
   user: User | null;
@@ -94,7 +106,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           setIsLoggedIn(true);
 
           // Auto-load gurus
-          const userGurus = await fetchUserGurus();
+          const userGurus = await loadUserGurus();
           setGurus(userGurus || []);
 
           // Auto-select guru based on URL params or first available
@@ -133,7 +145,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         setUser({ id: data.id, email: data.email, name: data.name });
         setIsLoggedIn(true);
         localStorage.setItem("token", data.token);
-        const userGurus = await fetchUserGurus();
+        const userGurus = await loadUserGurus();
         setGurus(userGurus || []);
 
         const guruFromParams = guruName && userGurus
@@ -163,7 +175,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         setUser({ id: data.id, email: data.email, name: data.name });
         setIsLoggedIn(true);
         localStorage.setItem("token", data.token);
-        const userGurus = await fetchUserGurus();
+        const userGurus = await loadUserGurus();
         setGurus(userGurus || []);
 
         const guruFromParams = guruName && userGurus
@@ -194,13 +206,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         });
         setIsLoggedIn(true);
         localStorage.setItem("token", data.token);
-        let userGurus: Guru[] = [];
-        try {
-          userGurus = (await fetchUserGurus()) || [];
-        } catch (guruError) {
-          // Do not fail Google login if optional guru list endpoint is unavailable.
-          console.warn("fetchUserGurus failed after Google login, continuing with empty list", guruError);
-        }
+        const userGurus = await loadUserGurus();
         setGurus(userGurus || []);
 
         const guruFromParams = guruName && userGurus

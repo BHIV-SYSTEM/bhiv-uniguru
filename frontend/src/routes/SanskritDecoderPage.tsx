@@ -1,40 +1,26 @@
 import React from "react";
 import { useNavigate } from "react-router-dom";
-import StarsCanvas from "../components/StarBackground";
 import Navbar from "../components/Navbar";
 import SanskritDecoder from "../components/SanskritDecoder";
 import { useAuth } from "../context/AuthContext";
 
-/**
- * SanskritDecoderPage
- *
- * Route: /sanskrit-decoder
- * Protected: yes (same level as /tools)
- *
- * Wraps the SanskritDecoder component inside the standard UniGuru
- * page layout (star background + navbar).
- */
 const SanskritDecoderPage: React.FC = () => {
   const { logout } = useAuth();
   const navigate = useNavigate();
 
   const handleLogout = async () => {
-    await logout(navigate);
+    try {
+      await logout(navigate);
+    } catch (err) {
+      console.error("Logout failed:", err);
+    }
   };
 
   return (
-    <div className="relative min-h-screen bg-black">
-      {/* Star background (same as other pages) */}
-      <div className="fixed inset-0 z-0">
-        <StarsCanvas />
-      </div>
-
-      {/* Navbar */}
-      <div className="relative z-10">
+    <div className="relative min-h-screen bg-transparent text-ink transition-colors duration-200">
+      <div className="relative z-20">
         <Navbar onLogout={handleLogout} isChatStarted={false} />
       </div>
-
-      {/* Main content — scrollable over the fixed starfield */}
       <div className="relative z-10 pt-16 overflow-y-auto">
         <SanskritDecoder />
       </div>

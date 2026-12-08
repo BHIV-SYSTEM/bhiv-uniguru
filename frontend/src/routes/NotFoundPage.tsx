@@ -1,137 +1,113 @@
-
+import React from "react";
 import { useNavigate } from "react-router-dom";
+import { ArrowLeft, Compass, Home, HelpCircle, MessageSquare } from "lucide-react";
+import {
+  LotusGeometryPattern,
+  UniGuruLogoLockup,
+} from "../components/brand/UniGuruBrandMark";
+import StarsCanvas from "../components/StarBackground";
+import { Badge, Button } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faHome, faArrowLeft, faExclamationTriangle } from "@fortawesome/free-solid-svg-icons";
-import BubblyButton from "../components/BubblyButton";
-import uniguru from "../assets/uni-logo.png";
 
-const NotFoundPage = () => {
+const NotFoundPage: React.FC = () => {
   const navigate = useNavigate();
   const { isLoggedIn } = useAuth();
 
+  const tips = [
+    "Check the URL spelling for extra characters or typos.",
+    "Return to the UniGuru home page to browse available workspaces.",
+    "Sign in to access protected tools like Sanskrit Decoder and Chat.",
+    "Use the quick navigation links below to jump directly back in.",
+  ];
+
+  const quickLinks = [
+    { label: "Home", path: "/" },
+    { label: isLoggedIn ? "Chat Workspace" : "Sign In", path: isLoggedIn ? "/chatpage" : "/login" },
+    { label: "Login", path: "/login" },
+    { label: "Sign Up", path: "/signup" },
+  ];
+
   return (
-    <div className="relative min-h-screen flex items-center justify-center">
-      {/* Content */}
-      <div className="relative z-10 text-center px-4 max-w-2xl mx-auto">
-        {/* Logo */}
-        <div className="flex items-center justify-center mb-8">
-          <img
-            src={uniguru}
-            alt="UniGuru Logo"
-            className="w-16 h-16 sm:w-20 sm:h-20 object-contain mr-4"
-          />
-          <h1 className="text-3xl sm:text-4xl font-bold bg-clip-text text-transparent"
-              style={{
-                background: "linear-gradient(135deg, #b18615, #d4a01c, #f7c52d, #d4a01c, #b18615)",
-                backgroundClip: "text",
-                WebkitBackgroundClip: "text"
-              }}>
-            UniGuru
+    <div className="relative min-h-screen bg-canvas text-ink flex items-center justify-center px-4 py-12 transition-colors duration-200">
+      <div className="fixed inset-0 z-0 pointer-events-none">
+        <StarsCanvas />
+      </div>
+
+      <div className="relative z-10 w-full max-w-2xl rounded-2xl border border-line-subtle glass-surface p-6 sm:p-10 shadow-saas-lg overflow-hidden">
+        <div className="pointer-events-none absolute -right-12 -top-12 opacity-25">
+          <LotusGeometryPattern className="w-56 h-56 text-accent-cyan" />
+        </div>
+
+        <div className="relative flex flex-col items-center text-center">
+          <UniGuruLogoLockup size="sm" />
+
+          <Badge variant="cyan" size="sm" className="mt-6 gap-1.5">
+            <Compass className="w-3.5 h-3.5" />
+            <span>Error 404</span>
+          </Badge>
+
+          <h1 className="mt-4 text-4xl sm:text-5xl font-bold tracking-tight text-ink">
+            Page not found
           </h1>
-        </div>
-
-        {/* 404 Icon */}
-        <div className="mb-8">
-          <FontAwesomeIcon 
-            icon={faExclamationTriangle} 
-            className="text-6xl sm:text-8xl text-yellow-500 mb-4" 
-          />
-        </div>
-
-        {/* 404 Text */}
-        <div className="mb-8">
-          <h2 className="text-6xl sm:text-8xl font-bold text-white mb-4">
-            404
-          </h2>
-          <h3 className="text-2xl sm:text-3xl font-semibold text-gray-300 mb-4">
-            Page Not Found
-          </h3>
-          <p className="text-lg text-gray-400 mb-2">
-            Oops! The page you're looking for doesn't exist.
+          <p className="mt-3 max-w-md text-sm sm:text-base text-ink-secondary leading-relaxed">
+            The path you requested could not be found in UniGuru. Let&apos;s guide
+            you back to your workspace.
           </p>
-          <p className="text-base text-gray-500">
-            It might have been moved, deleted, or you entered the wrong URL.
-          </p>
-        </div>
 
-        {/* Action Buttons */}
-        <div className="flex flex-col sm:flex-row gap-4 justify-center items-center">
-          <BubblyButton
-            onClick={() => navigate("/")}
-            variant="primary"
-            className="flex items-center space-x-2 px-6 py-3 text-base font-medium"
-          >
-            <FontAwesomeIcon icon={faHome} className="text-sm" />
-            <span>Go Home</span>
-          </BubblyButton>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <Button
+              variant="primary"
+              size="md"
+              leftIcon={<Home className="w-4 h-4" />}
+              onClick={() => navigate("/")}
+            >
+              Go Home
+            </Button>
 
-          <BubblyButton
-            onClick={() => navigate(-1)}
-            variant="secondary"
-            className="flex items-center space-x-2 px-6 py-3 text-base font-medium"
-          >
-            <FontAwesomeIcon icon={faArrowLeft} className="text-sm" />
-            <span>Go Back</span>
-          </BubblyButton>
-        </div>
-
-        {/* Additional Help */}
-        <div className="mt-12 p-6 bg-gray-900/30 backdrop-blur-sm border border-gray-700 rounded-lg">
-          <h4 className="text-lg font-semibold text-white mb-3">
-            Need Help?
-          </h4>
-          <p className="text-gray-300 text-sm mb-4">
-            If you believe this is an error, you can try these options:
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-            <div className="flex items-center space-x-2 text-gray-400">
-              <span className="w-2 h-2 bg-yellow-500 rounded-full"></span>
-              <span>Check the URL for typos</span>
-            </div>
-            <div className="flex items-center space-x-2 text-gray-400">
-              <span className="w-2 h-2 bg-yellow-500 rounded-full"></span>
-              <span>Try refreshing the page</span>
-            </div>
-            <div className="flex items-center space-x-2 text-gray-400">
-              <span className="w-2 h-2 bg-yellow-500 rounded-full"></span>
-              <span>Go back to the homepage</span>
-            </div>
-            <div className="flex items-center space-x-2 text-gray-400">
-              <span className="w-2 h-2 bg-yellow-500 rounded-full"></span>
-              <span>Contact support if needed</span>
-            </div>
+            <Button
+              variant="outline"
+              size="md"
+              leftIcon={<ArrowLeft className="w-4 h-4" />}
+              onClick={() => navigate(-1)}
+            >
+              Go Back
+            </Button>
           </div>
         </div>
 
-        {/* Quick Navigation */}
-        <div className="mt-8">
-          <p className="text-gray-500 text-sm mb-4">Quick Navigation:</p>
-          <div className="flex flex-wrap justify-center gap-3">
-            <button
-              onClick={() => navigate("/")}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors border border-gray-700 hover:border-gray-600 rounded-full"
-            >
-              Home
-            </button>
-            <button
-              onClick={() => navigate(isLoggedIn ? "/chatpage" : "/login")}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors border border-gray-700 hover:border-gray-600 rounded-full"
-            >
-              Chat
-            </button>
-            <button
-              onClick={() => navigate("/login")}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors border border-gray-700 hover:border-gray-600 rounded-full"
-            >
-              Login
-            </button>
-            <button
-              onClick={() => navigate("/signup")}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors border border-gray-700 hover:border-gray-600 rounded-full"
-            >
-              Sign Up
-            </button>
+        <div className="relative mt-8 grid grid-cols-1 sm:grid-cols-2 gap-4 pt-6 border-t border-line-subtle">
+          <div className="rounded-xl border border-line-subtle bg-surface-subtle p-4">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink mb-2.5">
+              <HelpCircle className="w-4 h-4 text-accent-cyan" />
+              <span>Need Help</span>
+            </div>
+            <ul className="space-y-1.5 text-xs text-ink-secondary leading-relaxed">
+              {tips.map((tip) => (
+                <li key={tip} className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1 w-1 rounded-full bg-accent-cyan shrink-0" />
+                  <span>{tip}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="rounded-xl border border-line-subtle bg-surface-subtle p-4">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink mb-2.5">
+              <MessageSquare className="w-4 h-4 text-accent" />
+              <span>Quick Navigation</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {quickLinks.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => navigate(item.path)}
+                  className="rounded-xl border border-line-subtle bg-surface px-3 py-2 text-xs font-medium text-ink hover:border-accent/45 hover:text-accent transition-colors text-left"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
