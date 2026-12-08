@@ -42,8 +42,20 @@ except ImportError:
     from backend.core.llm_config import resolve_llm_endpoint_config
 try:
     from retrieval.india_qa_store import lookup_india_qa
-except ImportError:
-    from backend.retrieval.india_qa_store import lookup_india_qa
+except ModuleNotFoundError as exc:
+    if exc.name not in {
+        "retrieval", "retrieval.india_qa_store"
+    }:
+        raise
+
+    try:
+        from backend.retrieval.india_qa_store import lookup_india_qa
+    except ModuleNotFoundError as exc:
+        if exc.name != "backend.retrieval.india_qa_store":
+            raise
+
+        def lookup_india_qa(query: str):
+            return None
 
 
 class QueryRoutingType(str, Enum):
