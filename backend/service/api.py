@@ -1296,15 +1296,11 @@ def health() -> Dict[str, Any]:
             "reasoning_service": "ok",
             "router_active": True,
             "kb_loaded": kb["loaded"],
-<<<<<<< HEAD
-            "llm_available": qwen_inference.get("available") is True,
-            "qwen_inference_ready": qwen_inference.get("available") is True,
-=======
             "llm_available": llm.get("available", False),
             "llm_config_ready": llm.get("config_ready", False),
             "using_gateway": llm.get("using_gateway", False),
             "missing_gateway_credentials": llm.get("missing_gateway_credentials", False),
->>>>>>> 5b73b10d6e1293fe175060cbba5b32820df0efa6
+            "qwen_inference_ready": qwen_inference.get("available") is True,
         },
         "qwen_inference": qwen_inference,
         "fallback_available": True,
@@ -1413,7 +1409,13 @@ def ready() -> Dict[str, Any]:
             "system_running": True,
             "kb_loaded": kb["loaded"],
             "router_active": True,
-            "llm_status": "available" if qwen_inference.get("available") is True else "fallback_only",
+            "llm_status": (
+                "available"
+                if qwen_inference.get("available") is True
+                else "fallback_only"
+                if llm.get("config_ready", False)
+                else "unavailable"
+            ),
             "qwen_inference": "available" if qwen_inference.get("available") is True else "unavailable",
         },
         "qwen_inference": qwen_inference,
