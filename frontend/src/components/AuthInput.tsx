@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState, useId } from "react";
+import { Eye, EyeOff } from "lucide-react";
 
 interface AuthInputProps {
-  type: 'text' | 'email' | 'password';
+  type: "text" | "email" | "password";
   name: string;
   placeholder: string;
   value: string;
@@ -12,6 +13,8 @@ interface AuthInputProps {
   autoComplete?: string;
   className?: string;
   label?: string;
+  labelAction?: React.ReactNode;
+  helperText?: string;
 }
 
 const AuthInput: React.FC<AuthInputProps> = ({
@@ -24,26 +27,36 @@ const AuthInput: React.FC<AuthInputProps> = ({
   error,
   disabled = false,
   autoComplete,
-  className = '',
-  label
+  className = "",
+  label,
+  labelAction,
+  helperText,
 }) => {
-
+  const inputId = useId();
+  const [showPassword, setShowPassword] = useState(false);
+  const isPassword = type === "password";
+  const effectiveType = isPassword && showPassword ? "text" : type;
 
   return (
-    <div className={`${className}`}>
-      {/* Label (matching CodePen style) */}
-      {label && (
-        <label className="
-          block mt-[16px] sm:mt-[30px] text-[13px] sm:text-[16px] font-medium
-          text-glass font-poppins tracking-[0.5px]
-        ">
-          {label}
-        </label>
+    <div className={`space-y-1.5 ${className}`}>
+      {(label || labelAction) && (
+        <div className="flex items-center justify-between gap-2">
+          {label && (
+            <label
+              htmlFor={inputId}
+              className="block text-sm font-medium text-ink"
+            >
+              {label}
+            </label>
+          )}
+          {labelAction}
+        </div>
       )}
 
       <div className="relative">
         <input
-          type={type}
+          id={inputId}
+          type={effectiveType}
           name={name}
           placeholder={placeholder}
           value={value}
@@ -51,27 +64,49 @@ const AuthInput: React.FC<AuthInputProps> = ({
           required={required}
           disabled={disabled}
           autoComplete={autoComplete}
+          aria-invalid={Boolean(error)}
           className={`
-            block h-[42px] sm:h-[50px] w-full mt-1 sm:mt-2
-            bg-glass-input
-            rounded-[3px]
-            px-[8px] sm:px-[10px] py-0
-            text-[13px] sm:text-[14px] font-light
-            text-glass placeholder:text-placeholder
-            font-poppins tracking-[0.5px]
-            outline-none border-none
-            transition-all duration-200
+            block h-11 w-full rounded-xl
+            bg-surface/90 dark:bg-surface-subtle
+            px-3.5 ${isPassword ? "pr-11" : ""}
+            text-sm text-ink placeholder:text-ink-muted
+            border transition-all duration-150
+            outline-none focus:ring-2
             disabled:opacity-50 disabled:cursor-not-allowed
-            touch-target
+            ${
+              error
+                ? "border-status-danger focus:border-status-danger focus:ring-status-danger/20"
+                : "border-line-strong focus:border-accent-cyan focus:ring-accent-cyan/25"
+            }
           `}
         />
 
-
+        {isPassword && (
+          <button
+            type="button"
+            onClick={() => setShowPassword((prev) => !prev)}
+            disabled={disabled}
+            aria-label={showPassword ? "Hide password" : "Show password"}
+            className="absolute inset-y-0 right-0 px-3 flex items-center text-ink-muted hover:text-ink transition-colors focus:outline-none focus-visible:text-accent"
+          >
+            {showPassword ? (
+              <EyeOff className="w-4 h-4" />
+            ) : (
+              <Eye className="w-4 h-4" />
+            )}
+          </button>
+        )}
       </div>
 
-      {/* Error Message */}
+      {helperText && !error && (
+        <p className="text-xs text-ink-muted">{helperText}</p>
+      )}
+
       {error && (
-        <p className="text-red-400 text-xs sm:text-sm font-medium mt-2 font-poppins animate-mobile-slide-up">
+        <p
+          role="alert"
+          className="text-xs font-medium text-status-danger mt-1"
+        >
           {error}
         </p>
       )}

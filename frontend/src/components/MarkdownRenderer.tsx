@@ -1,4 +1,4 @@
-import React, { Component, ReactNode, useMemo, useState } from "react";
+import React, { Component, ComponentProps, ReactNode, useMemo, useState } from "react";
 import ReactMarkdown, { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -19,7 +19,10 @@ interface ErrorBoundaryState {
   hasError: boolean;
 }
 
-class MarkdownErrorBoundary extends Component<{ fallbackText: string; children: ReactNode }, ErrorBoundaryState> {
+class MarkdownErrorBoundary extends Component<
+  { fallbackText: string; children: ReactNode },
+  ErrorBoundaryState
+> {
   state: ErrorBoundaryState = { hasError: false };
 
   static getDerivedStateFromError(): ErrorBoundaryState {
@@ -35,7 +38,7 @@ class MarkdownErrorBoundary extends Component<{ fallbackText: string; children: 
   render() {
     if (this.state.hasError) {
       return (
-        <div className="text-gray-100 leading-relaxed whitespace-pre-wrap break-words">
+        <div className="text-ink leading-relaxed whitespace-pre-wrap break-words">
           {this.props.fallbackText}
         </div>
       );
@@ -70,7 +73,6 @@ const CodeBlock: React.FC<{ language: string; rawCode: string; children: ReactNo
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard fallback for non-HTTPS contexts
       const el = document.createElement("textarea");
       el.value = rawCode;
       document.body.appendChild(el);
@@ -83,8 +85,8 @@ const CodeBlock: React.FC<{ language: string; rawCode: string; children: ReactNo
   };
 
   return (
-    <div className="my-3.5 rounded-lg border border-slate-700/80 bg-[#0d1117] overflow-hidden shadow-md">
-      <div className="flex items-center justify-between px-3.5 py-2 bg-slate-900/95 border-b border-slate-700/70 text-xs text-slate-300">
+    <div className="my-4 rounded-xl border border-blue-500/20 bg-[#080D1F] overflow-hidden shadow-saas-md">
+      <div className="flex items-center justify-between px-3.5 py-2 bg-[#0D1530] border-b border-blue-500/20 text-xs text-slate-300">
         <span className="inline-flex items-center gap-1.5 font-mono uppercase tracking-wider text-cyan-300">
           <Terminal className="w-3.5 h-3.5" />
           {language || "text"}
@@ -92,7 +94,7 @@ const CodeBlock: React.FC<{ language: string; rawCode: string; children: ReactNo
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition-colors"
           title="Copy code"
         >
           {copied ? (
@@ -108,8 +110,8 @@ const CodeBlock: React.FC<{ language: string; rawCode: string; children: ReactNo
           )}
         </button>
       </div>
-      <div className="overflow-x-auto p-3.5 text-sm leading-relaxed">
-        <pre className="!m-0 !p-0 !bg-transparent font-mono text-[13.5px] leading-6">{children}</pre>
+      <div className="overflow-x-auto p-3.5 text-sm leading-relaxed text-slate-100">
+        <pre className="!m-0 !p-0 !bg-transparent font-mono text-[13px] leading-6">{children}</pre>
       </div>
     </div>
   );
@@ -117,71 +119,76 @@ const CodeBlock: React.FC<{ language: string; rawCode: string; children: ReactNo
 
 const markdownComponents: Components = {
   h1: ({ children }) => (
-    <h1 className="text-xl sm:text-2xl font-bold text-white mt-4 mb-2.5 pb-1.5 border-b border-slate-700/70 tracking-tight">
+    <h1 className="text-xl sm:text-2xl font-bold text-ink mt-5 mb-3 pb-2 border-b border-line-subtle tracking-tight">
       {children}
     </h1>
   ),
   h2: ({ children }) => (
-    <h2 className="text-lg sm:text-xl font-semibold text-purple-200 mt-4 mb-2 tracking-tight">
+    <h2 className="text-lg sm:text-xl font-semibold text-blue-700 dark:text-cyan-300 mt-5 mb-2 tracking-tight">
       {children}
     </h2>
   ),
   h3: ({ children }) => (
-    <h3 className="text-base sm:text-lg font-semibold text-cyan-200 mt-3.5 mb-1.5">
+    <h3 className="text-base sm:text-lg font-semibold text-violet-700 dark:text-violet-300 mt-4 mb-1.5">
       {children}
     </h3>
   ),
   h4: ({ children }) => (
-    <h4 className="text-sm sm:text-base font-semibold text-purple-300 mt-3 mb-1">
+    <h4 className="text-sm sm:text-base font-semibold text-teal-700 dark:text-teal-300 mt-3 mb-1">
       {children}
     </h4>
   ),
   p: ({ children }) => (
-    <p className="text-gray-100 leading-7 my-2.5 break-words">{children}</p>
+    <p className="text-ink leading-[1.7] my-2.5 break-words">{children}</p>
   ),
   ul: ({ children }) => (
-    <ul className="list-disc pl-6 my-2.5 space-y-1.5 text-gray-100 leading-7">{children}</ul>
+    <ul className="list-disc pl-6 my-3 space-y-1.5 text-ink leading-[1.7]">{children}</ul>
   ),
   ol: ({ children }) => (
-    <ol className="list-decimal pl-6 my-2.5 space-y-1.5 text-gray-100 leading-7">{children}</ol>
+    <ol className="list-decimal pl-6 my-3 space-y-1.5 text-ink leading-[1.7]">{children}</ol>
   ),
-  li: ({ children }) => <li className="pl-1 marker:text-purple-400">{children}</li>,
+  li: ({ children }) => <li className="pl-1 marker:text-accent-cyan">{children}</li>,
   blockquote: ({ children }) => (
-    <blockquote className="my-3 pl-4 border-l-4 border-purple-500/80 bg-purple-950/20 py-2 pr-3 rounded-r text-gray-200 italic">
+    <blockquote className="my-3.5 pl-4 border-l-4 border-accent-cyan bg-surface-subtle py-2.5 pr-3 rounded-r-xl text-ink-secondary">
       {children}
     </blockquote>
   ),
-  hr: () => <hr className="my-4 border-slate-700/80" />,
-  strong: ({ children }) => <strong className="font-semibold text-white">{children}</strong>,
-  em: ({ children }) => <em className="italic text-gray-200">{children}</em>,
+  hr: () => <hr className="my-5 border-line-subtle" />,
+  strong: ({ children }) => <strong className="font-semibold text-ink">{children}</strong>,
+  em: ({ children }) => <em className="italic text-ink-secondary">{children}</em>,
   a: ({ href, children }) => {
     const safeUrl = sanitizeHref(href);
     if (!safeUrl) {
-      return <span className="text-gray-300 underline decoration-dotted">{children}</span>;
+      return <span className="text-ink-secondary underline decoration-dotted">{children}</span>;
     }
     return (
       <a
         href={safeUrl}
         target="_blank"
         rel="noopener noreferrer nofollow"
-        className="text-cyan-300 hover:text-cyan-200 underline underline-offset-2 transition-colors"
+        className="text-blue-600 hover:text-cyan-600 dark:text-cyan-300 dark:hover:text-cyan-200 underline underline-offset-2 transition-colors"
       >
         {children}
       </a>
     );
   },
   table: ({ children }) => (
-    <div className="my-3.5 w-full overflow-x-auto rounded-lg border border-slate-700/80 bg-slate-950/60">
+    <div className="my-4 w-full overflow-x-auto rounded-xl border border-line-subtle bg-surface">
       <table className="min-w-full border-collapse text-left text-sm">{children}</table>
     </div>
   ),
-  thead: ({ children }) => <thead className="bg-slate-900/90 text-purple-200 border-b border-slate-700">{children}</thead>,
-  tbody: ({ children }) => <tbody className="divide-y divide-slate-800/80">{children}</tbody>,
-  tr: ({ children }) => <tr className="hover:bg-slate-900/40 transition-colors">{children}</tr>,
-  th: ({ children }) => <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">{children}</th>,
-  td: ({ children }) => <td className="px-3.5 py-2 text-gray-200 align-top">{children}</td>,
+  thead: ({ children }) => (
+    <thead className="bg-surface-subtle text-ink border-b border-line-subtle">{children}</thead>
+  ),
+  tbody: ({ children }) => <tbody className="divide-y divide-line-subtle">{children}</tbody>,
+  tr: ({ children }) => <tr className="hover:bg-surface-subtle/60 transition-colors">{children}</tr>,
+  th: ({ children }) => (
+    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap text-xs uppercase tracking-wider text-ink-secondary">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => <td className="px-3.5 py-2.5 text-ink align-top">{children}</td>,
   pre: ({ children }) => {
-    // Extract language and raw code from the child <code> element produced by react-markdown
     const codeChild = React.Children.toArray(children).find((c) => React.isValidElement(c)) as
       | React.ReactElement<{ className?: string; children?: ReactNode }>
       | undefined;
@@ -207,7 +214,7 @@ const markdownComponents: Components = {
     }
     return (
       <code
-        className="px-1.5 py-0.5 mx-0.5 rounded bg-slate-800/90 border border-slate-700/60 text-cyan-200 font-mono text-[0.875em]"
+        className="px-1.5 py-0.5 mx-0.5 rounded-md bg-surface-subtle border border-line-subtle text-blue-700 dark:text-cyan-200 font-mono text-[0.875em]"
         {...props}
       >
         {children}
@@ -227,33 +234,35 @@ const SANITIZE_SCHEMA = {
 };
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
-const REHYPE_PLUGINS = [
-  [rehypeSanitize, SANITIZE_SCHEMA] as any,
-  [rehypeKatex, { throwOnError: false, strict: false, errorColor: "#fca5a5" }] as any,
-  [rehypeHighlight, { ignoreMissing: true }] as any,
+const REHYPE_PLUGINS: ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
+  [rehypeSanitize, SANITIZE_SCHEMA],
+  [rehypeKatex, { throwOnError: false, strict: false, errorColor: "#F87171" }],
+  [rehypeHighlight, { ignoreMissing: true }],
 ];
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({ content, isStreaming = false }) => {
-  const prepared = useMemo(
-    () => stabilizeStreamingMarkdown(content || "", isStreaming),
-    [content, isStreaming]
-  );
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
+  ({ content, isStreaming = false }) => {
+    const prepared = useMemo(
+      () => stabilizeStreamingMarkdown(content || "", isStreaming),
+      [content, isStreaming]
+    );
 
-  if (!prepared.trim()) return null;
+    if (!prepared.trim()) return null;
 
-  return (
-    <MarkdownErrorBoundary fallbackText={content}>
-      <div className="uniguru-markdown w-full max-w-none text-[15px] sm:text-[15.5px] leading-7 text-gray-100">
-        <ReactMarkdown
-          remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
-          components={markdownComponents}
-        >
-          {prepared}
-        </ReactMarkdown>
-      </div>
-    </MarkdownErrorBoundary>
-  );
-});
+    return (
+      <MarkdownErrorBoundary fallbackText={content}>
+        <div className="uniguru-markdown w-full max-w-none text-[15px] sm:text-[15.5px] leading-[1.7] text-ink">
+          <ReactMarkdown
+            remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={REHYPE_PLUGINS}
+            components={markdownComponents}
+          >
+            {prepared}
+          </ReactMarkdown>
+        </div>
+      </MarkdownErrorBoundary>
+    );
+  }
+);
 
 MarkdownRenderer.displayName = "MarkdownRenderer";

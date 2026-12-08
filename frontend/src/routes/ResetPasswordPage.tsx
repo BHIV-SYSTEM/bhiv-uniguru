@@ -2,12 +2,11 @@ import React, { useState } from "react";
 import { Link, useSearchParams, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { toast } from "react-hot-toast";
-import StarsCanvas from "../components/StarBackground";
+import { AlertTriangle, KeyRound } from "lucide-react";
 import AuthCard from "../components/AuthCard";
 import AuthInput from "../components/AuthInput";
 import AuthButton from "../components/AuthButton";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faExclamationTriangle } from "@fortawesome/free-solid-svg-icons";
+import { AuthLayout } from "../components/auth/AuthLayout";
 
 interface FieldErrors {
   password?: string;
@@ -30,8 +29,8 @@ const ResetPasswordPage: React.FC = () => {
 
     if (!password) {
       newErrors.password = "Password is required";
-    } else if (password.length < 6) {
-      newErrors.password = "Password must be at least 6 characters";
+    } else if (password.length < 10) {
+      newErrors.password = "Password must be at least 10 characters";
     }
 
     if (!confirmPassword) {
@@ -56,25 +55,26 @@ const ResetPasswordPage: React.FC = () => {
 
     try {
       toast.loading("Resetting password...", { id: "reset-password" });
-      
-      // Replace with your actual API endpoint
-      await axios.post("/api/v1/user/reset-password", {
+
+      await axios.post("/user/reset-password", {
         token,
         password,
+        confirmPassword,
       });
 
       toast.success("Password reset successfully! Redirecting to login...", {
-        id: "reset-password"
+        id: "reset-password",
       });
 
-      // Redirect to login page after successful reset
       setTimeout(() => {
         navigate("/login");
       }, 2000);
-    } catch (error) {
-      console.error("Reset password failed:", error);
+    } catch (error: unknown) {
       if (axios.isAxiosError(error)) {
-        const errorMessage = error.response?.data?.message || "Failed to reset password. Please try again.";
+        const errorMessage =
+          error.response?.data?.detail ||
+          error.response?.data?.message ||
+          "Failed to reset password. Please try again.";
         setErrors({ general: errorMessage });
         toast.error(errorMessage, { id: "reset-password" });
       } else {
@@ -87,69 +87,69 @@ const ResetPasswordPage: React.FC = () => {
     }
   };
 
-  if (!token) {
-    return (
-      <div className="relative">
-        <div className="fixed inset-0 z-0">
-          <StarsCanvas />
-        </div>
-        <div className="relative z-10 flex items-center justify-center min-h-screen" style={{ minHeight: '100dvh' }}>
-          <AuthCard title="Invalid Reset Link">
-            <div className="text-center space-y-6">
-              <div className="flex justify-center">
-                <div className="w-16 h-16 bg-red-500/20 rounded-full flex items-center justify-center">
-                  <FontAwesomeIcon
-                    icon={faExclamationTriangle}
-                    className="text-red-400 text-2xl"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <p className="text-glass font-poppins">
-                  This password reset link is invalid or has expired. Please request a new one.
-                </p>
-              </div>
-
-              <AuthButton
-                onClick={() => navigate("/forgot-password")}
-                variant="primary"
-              >
-                Request New Reset Link
-              </AuthButton>
-            </div>
-          </AuthCard>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="relative">
-      {/* Star Background */}
-      <div className="fixed inset-0 z-0">
-        <StarsCanvas />
-      </div>
+    <AuthLayout
+      badgeText="Security & Access"
+      headline="Choose a strong new password for your account."
+      description="Once updated, you will be redirected to sign in and resume working with your AI Gurus."
+      footer={
+        <p className="text-sm text-ink-secondary">
+          Remember your password?{" "}
+          <Link
+            to="/login"
+            className="font-semibold text-accent hover:underline"
+          >
+            Sign in here
+          </Link>
+        </p>
+      }
+    >
+      {!token ? (
+        <AuthCard
+          title="Invalid or expired link"
+          subtitle="This password reset URL is missing a valid recovery token."
+        >
+          <div className="text-center space-y-5 py-2">
+            <div className="flex justify-center">
+              <div className="w-14 h-14 rounded-2xl bg-status-danger-soft text-status-danger flex items-center justify-center">
+                <AlertTriangle className="w-7 h-7" />
+              </div>
+            </div>
 
+            <p className="text-sm text-ink-secondary leading-relaxed">
+              This password reset link is invalid or has expired. Request a
+              fresh link to continue.
+            </p>
 
-      {/* Reset Password Container */}
-      <div className="relative z-10 flex items-center justify-center min-h-screen" style={{ minHeight: '100dvh' }}>
-        <AuthCard title="Reset Password">
-          <form onSubmit={handleSubmit}>
+            <AuthButton
+              onClick={() => navigate("/forgot-password")}
+              variant="primary"
+            >
+              Request New Reset Link
+            </AuthButton>
+          </div>
+        </AuthCard>
+      ) : (
+        <AuthCard
+          title="Reset password"
+          subtitle="Enter and confirm your new UniGuru password below."
+        >
+          <form onSubmit={handleSubmit} className="space-y-4">
             <AuthInput
               type="password"
               name="password"
-              placeholder="New Password"
+              placeholder="New password"
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
                 if (errors.password) {
-                  setErrors(prev => ({ ...prev, password: undefined }));
+                  setErrors((prev) => ({ ...prev, password: undefined }));
                 }
               }}
               required
               autoComplete="new-password"
               label="New Password"
+              helperText="Minimum 10 characters"
               error={errors.password}
               disabled={isLoading}
             />
@@ -157,12 +157,15 @@ const ResetPasswordPage: React.FC = () => {
             <AuthInput
               type="password"
               name="confirmPassword"
-              placeholder="Confirm New Password"
+              placeholder="Confirm new password"
               value={confirmPassword}
               onChange={(e) => {
                 setConfirmPassword(e.target.value);
                 if (errors.confirmPassword) {
-                  setErrors(prev => ({ ...prev, confirmPassword: undefined }));
+                  setErrors((prev) => ({
+                    ...prev,
+                    confirmPassword: undefined,
+                  }));
                 }
               }}
               required
@@ -172,9 +175,8 @@ const ResetPasswordPage: React.FC = () => {
               disabled={isLoading}
             />
 
-            {/* General error message */}
             {errors.general && (
-              <p className="text-red-400 text-sm font-medium mt-4 font-poppins">
+              <p role="alert" className="text-status-danger text-sm font-medium">
                 {errors.general}
               </p>
             )}
@@ -184,36 +186,15 @@ const ResetPasswordPage: React.FC = () => {
               loading={isLoading}
               disabled={isLoading}
               variant="primary"
+              className="mt-2"
             >
-              {isLoading ? "Resetting..." : "Reset Password"}
+              <KeyRound className="w-4 h-4" />
+              <span>{isLoading ? "Resetting..." : "Update Password"}</span>
             </AuthButton>
           </form>
         </AuthCard>
-
-        {/* Additional Links */}
-        <div className="fixed bottom-8 left-1/2 transform -translate-x-1/2 text-center space-y-2 z-20">
-          <div className="text-white text-sm space-y-1 font-poppins">
-            <p>
-              Remember your password?{" "}
-              <Link
-                to="/login"
-                className="text-blue-300 hover:text-blue-200 underline transition-colors duration-200"
-              >
-                Login here
-              </Link>
-            </p>
-            <p>
-              <Link
-                to="/"
-                className="text-white/70 hover:text-white underline transition-colors duration-200"
-              >
-                Back to Home
-              </Link>
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
+      )}
+    </AuthLayout>
   );
 };
 

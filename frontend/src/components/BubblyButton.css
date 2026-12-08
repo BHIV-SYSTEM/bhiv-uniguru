@@ -1,16 +1,16 @@
-/* Base bubbly button styles */
+/* Interactive button base styles */
 .bubbly-button {
-  font-family: 'Helvetica', 'Arial', sans-serif;
+  font-family: 'Inter', system-ui, sans-serif;
   display: inline-block;
-  font-size: 1em;
-  padding: 0.5em 1em; /* Reduced default padding */
+  font-size: 0.95em;
+  padding: 0.6em 1.25em;
   -webkit-appearance: none;
   appearance: none;
-  border-radius: 9999px; /* Full rounded corners like the original buttons */
+  border-radius: 0.75rem;
   border: none;
   cursor: pointer;
   position: relative;
-  transition: box-shadow ease-in 0.25s;
+  transition: transform 0.16s ease, box-shadow 0.2s ease, opacity 0.2s ease;
   font-weight: 600;
   overflow: visible;
 }
@@ -20,102 +20,48 @@
 }
 
 .bubbly-button:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
-.bubbly-button:disabled:hover {
-  transform: none;
-}
-
-/* Bubble elements created by GSAP - small and star-like */
 .bubble {
   border-radius: 50%;
   pointer-events: none;
   position: absolute;
   z-index: 1000;
-  filter: blur(0.5px); /* Slight blur for softer star effect */
+  filter: blur(0.4px);
 }
 
-/* Primary variant - Gradient theme matching your app (30% less bright) */
 .bubbly-button-primary {
-  background: linear-gradient(135deg, #4a8bc7, #7a6bc4, #9560b8, #7a73b8, #5fa0a8, #47b399);
+  background: linear-gradient(115deg, #2563EB, #06B6D4, #7C3AED);
   color: #fff;
-  box-shadow: 0 2px 25px rgba(97, 172, 239, 0.35);
+  box-shadow: 0 8px 24px -6px rgba(37, 99, 235, 0.42);
 }
 
-.bubbly-button-primary:hover {
-  box-shadow: 0 4px 30px rgba(97, 172, 239, 0.42);
+.bubbly-button-primary:hover:not(:disabled) {
+  box-shadow: 0 12px 30px -6px rgba(6, 182, 212, 0.48);
 }
 
-/* Secondary variant - Yellow theme (30% less bright) */
 .bubbly-button-secondary {
-  background: linear-gradient(135deg, #d4a01c, #cc7f08);
+  background: linear-gradient(115deg, #0D9488, #0EA5E9);
   color: #fff;
-  box-shadow: 0 2px 25px rgba(251, 191, 36, 0.35);
+  box-shadow: 0 8px 24px -6px rgba(13, 148, 136, 0.35);
 }
 
-.bubbly-button-secondary:hover {
-  box-shadow: 0 4px 30px rgba(251, 191, 36, 0.42);
-}
-
-/* Success variant - Green theme (30% less bright) */
 .bubbly-button-success {
-  background: linear-gradient(135deg, #0b8a5a, #046647);
+  background: linear-gradient(115deg, #059669, #14B8A6);
   color: #fff;
-  box-shadow: 0 2px 25px rgba(16, 185, 129, 0.35);
+  box-shadow: 0 8px 24px -6px rgba(5, 150, 105, 0.35);
 }
 
-.bubbly-button-success:hover {
-  box-shadow: 0 4px 30px rgba(16, 185, 129, 0.42);
-}
-
-/* Warning variant - Orange theme (30% less bright) */
 .bubbly-button-warning {
-  background: linear-gradient(135deg, #cc5a0f, #b8460a);
+  background: linear-gradient(115deg, #D97706, #F97316);
   color: #fff;
-  box-shadow: 0 2px 25px rgba(249, 115, 22, 0.35);
+  box-shadow: 0 8px 24px -6px rgba(249, 115, 22, 0.35);
 }
 
-.bubbly-button-warning:hover {
-  box-shadow: 0 4px 30px rgba(249, 115, 22, 0.42);
-}
-
-/* Danger variant - Red theme (30% less bright) */
 .bubbly-button-danger {
-  background: linear-gradient(135deg, #c73030, #a61b1b);
+  background: linear-gradient(115deg, #DC2626, #EC4899);
   color: #fff;
-  box-shadow: 0 2px 25px rgba(239, 68, 68, 0.35);
-}
-
-.bubbly-button-danger:hover {
-  box-shadow: 0 4px 30px rgba(239, 68, 68, 0.42);
-}
-
-/* Disabled state styling */
-.bubbly-button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-  transform: none !important;
-  animation: none !important;
-}
-
-.bubbly-button:disabled:hover {
-  box-shadow: inherit;
-  transform: none !important;
-}
-
-/* Send button specific overrides */
-.send-button.bubbly-button {
-  padding: 0;
-  min-width: 48px;
-  min-height: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.send-button.bubbly-button:focus {
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(97, 172, 239, 0.3);
+  box-shadow: 0 8px 24px -6px rgba(220, 38, 38, 0.35);
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React from "react";
 
 interface AuthCardProps {
   children: React.ReactNode;
@@ -11,54 +11,33 @@ const AuthCard: React.FC<AuthCardProps> = ({
   children,
   title,
   subtitle,
-  className = ''
+  className = "",
 }) => {
   return (
-    <div className={`
-      min-h-[calc(100vh-4rem)] flex items-center justify-center
-      p-4 sm:p-4 auth-safe-area pt-20
-      ${className}
-    `}
-    style={{ minHeight: 'calc(100dvh - 4rem)' }}>
-      {/* Glassmorphism Card - Mobile responsive sizing */}
-      <div className="
-        w-full
-        max-w-[340px] sm:max-w-[400px]
-        min-h-[450px] sm:min-h-[580px] sm:h-[580px]
-        bg-glass-card
-        backdrop-blur-glass
-        rounded-glass
-        border-2 border-glass-border
-        shadow-glass
-        px-[20px] sm:px-[35px]
-        py-[24px] sm:py-[50px]
-        animate-mobile-fade-in
-        mx-auto
-      ">
-        {/* Header */}
-        <div className="text-center mb-4 sm:mb-8">
-          <h3 className="
-            text-[20px] sm:text-[32px]
-            font-medium
-            leading-[26px] sm:leading-[42px]
-            text-center
-            text-glass font-poppins
-            tracking-[0.5px]
-          ">
-            {title}
-          </h3>
-          {subtitle && (
-            <p className="text-glass/80 text-xs sm:text-sm mt-1 sm:mt-2 font-poppins">
-              {subtitle}
-            </p>
-          )}
-        </div>
-
-        {/* Content */}
-        <div className="space-y-0">
-          {children}
-        </div>
+    <div
+      className={`
+        w-full rounded-2xl
+        glass-surface
+        border border-line-subtle
+        shadow-saas-lg
+        text-ink
+        p-6 sm:p-8
+        transition-colors duration-200
+        ${className}
+      `}
+    >
+      <div className="mb-6">
+        <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-ink">
+          {title}
+        </h2>
+        {subtitle && (
+          <p className="text-sm text-ink-secondary mt-1.5 leading-relaxed">
+            {subtitle}
+          </p>
+        )}
       </div>
+
+      <div>{children}</div>
     </div>
   );
 };
