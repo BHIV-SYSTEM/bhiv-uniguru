@@ -11,6 +11,8 @@ Enforces execution timeouts and input safety.
 
 from __future__ import annotations
 
+import ast
+import operator
 import re
 from typing import Any, Dict, List, Optional
 
@@ -82,35 +84,82 @@ class ComputationTool(BaseCapabilityTool):
         except Exception as exc:
             return ToolResult(tool_name=self.name, success=False, output={}, error=str(exc))
 
+    _SAFE_BIN_OPS = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.Mod: operator.mod,
+        ast.Pow: operator.pow,
+    }
+    _SAFE_UNARY_OPS = {
+        ast.UAdd: operator.pos,
+        ast.USub: operator.neg,
+    }
+    _MATH_FUNCTIONS = {"sin", "cos", "tan", "log", "ln", "exp", "sqrt", "abs"}
+
+    @classmethod
+    def _eval_ast_node(cls, node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return cls._eval_ast_node(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in cls._SAFE_UNARY_OPS:
+            return cls._SAFE_UNARY_OPS[type(node.op)](cls._eval_ast_node(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in cls._SAFE_BIN_OPS:
+            left_val = cls._eval_ast_node(node.left)
+            right_val = cls._eval_ast_node(node.right)
+            return cls._SAFE_BIN_OPS[type(node.op)](left_val, right_val)
+        raise ValueError("Unsupported AST node in arithmetic expression")
+
     def _compute_arithmetic(self, text: str) -> Optional[Dict[str, Any]]:
-        pattern = r"(-?\d+(?:\.\d+)?)\s*([\+\-\*\/])\s*(-?\d+(?:\.\d+)?)"
-        m = re.search(pattern, text)
-        if not m:
-            return None
-        left, op, right = m.groups()
-        a, b = float(left), float(right)
-        if op == "+":
-            val = a + b
-        elif op == "-":
-            val = a - b
-        elif op == "*":
-            val = a * b
-        elif op == "/":
-            if b == 0:
-                return {"expression": f"{a} / {b}", "result": "undefined (division by zero)", "type": "arithmetic"}
-            val = a / b
-        else:
+        # Match full multi-operator arithmetic spans such as "15 * 12 + 8" or "(10 + 5) / 3"
+        candidates = re.findall(r"[0-9.\s+\-*/%()^]+", text)
+        best_expr = ""
+        for cand in candidates:
+            cleaned = re.sub(r"\s+", " ", cand).strip()
+            if re.search(r"\d", cleaned) and re.search(r"[+\-*/%^]", cleaned):
+                if len(cleaned) > len(best_expr):
+                    best_expr = cleaned
+        if not best_expr:
             return None
 
-        clean_val = int(val) if val.is_integer() else round(val, 6)
-        clean_a = int(a) if a.is_integer() else a
-        clean_b = int(b) if b.is_integer() else b
+        py_expr = best_expr.replace("^", "**")
+        try:
+            tree = ast.parse(py_expr, mode="eval")
+            val = self._eval_ast_node(tree)
+        except ZeroDivisionError:
+            return {"expression": best_expr, "result": "undefined (division by zero)", "type": "arithmetic"}
+        except Exception:
+            return None
+
+        clean_val = int(val) if isinstance(val, float) and val.is_integer() else round(val, 6)
         return {
             "type": "arithmetic",
-            "expression": f"{clean_a} {op} {clean_b}",
+            "expression": best_expr,
             "result": str(clean_val),
-            "latex": f"{clean_a} {op} {clean_b} = {clean_val}",
+            "latex": f"{best_expr} = {clean_val}",
         }
+
+    @classmethod
+    def _extract_math_side(cls, raw_side: str, from_left: bool) -> str:
+        """Strip surrounding English prose words while keeping variables and known math functions."""
+        tokens = list(re.finditer(r"[a-zA-Z]+", raw_side))
+        if from_left:
+            cut_pos = 0
+            for m in tokens:
+                word = m.group(0).lower()
+                if len(word) >= 2 and word not in cls._MATH_FUNCTIONS:
+                    cut_pos = m.end()
+            return raw_side[cut_pos:].strip(" .,:;?!()")
+        else:
+            cut_pos = len(raw_side)
+            for m in tokens:
+                word = m.group(0).lower()
+                if len(word) >= 2 and word not in cls._MATH_FUNCTIONS:
+                    cut_pos = m.start()
+                    break
+            return raw_side[:cut_pos].strip(" .,:;?!()")
 
     def _compute_symbolic(self, query: str) -> Optional[Dict[str, Any]]:
         q_lower = query.lower()
@@ -118,7 +167,9 @@ class ComputationTool(BaseCapabilityTool):
         # Differentiation
         diff_match = re.search(r"\b(?:differentiate|derivative of|diff)\s+([a-zA-Z0-9\^\+\-\*\/\s\(\)]+)", q_lower)
         if diff_match:
-            expr_str = diff_match.group(1).replace("^", "**").strip()
+            expr_str = self._extract_math_side(diff_match.group(1), from_left=False).replace("^", "**").strip()
+            if not expr_str:
+                return None
             x = sp.Symbol("x")
             from sympy.parsing.sympy_parser import parse_expr, standard_transformations, implicit_multiplication_application
             trans = standard_transformations + (implicit_multiplication_application,)
@@ -135,7 +186,9 @@ class ComputationTool(BaseCapabilityTool):
         # Integration
         int_match = re.search(r"\b(?:integrate|integral of)\s+([a-zA-Z0-9\^\+\-\*\/\s\(\)]+)", q_lower)
         if int_match:
-            expr_str = int_match.group(1).replace("^", "**").strip()
+            expr_str = self._extract_math_side(int_match.group(1), from_left=False).replace("^", "**").strip()
+            if not expr_str:
+                return None
             x = sp.Symbol("x")
             from sympy.parsing.sympy_parser import parse_expr, standard_transformations, implicit_multiplication_application
             trans = standard_transformations + (implicit_multiplication_application,)
@@ -149,24 +202,27 @@ class ComputationTool(BaseCapabilityTool):
                 "latex": f"\\int ({sp.latex(expr)}) \\, dx = {sp.latex(integral)} + C",
             }
 
-        # Equation solving: "solve 2x + 5 = 15" or "2x + 5 = 15"
-        eq_match = re.search(r"(?:solve\s+)?([a-zA-Z0-9\^\+\-\*\/\s\(\)]+)\s*=\s*([a-zA-Z0-9\^\+\-\*\/\s\(\)]+)", q_lower)
-        if eq_match:
-            lhs_str = eq_match.group(1).replace("^", "**").strip()
-            rhs_str = eq_match.group(2).replace("^", "**").strip()
-            from sympy.parsing.sympy_parser import parse_expr, standard_transformations, implicit_multiplication_application
-            trans = standard_transformations + (implicit_multiplication_application,)
-            lhs = parse_expr(lhs_str, transformations=trans)
-            rhs = parse_expr(rhs_str, transformations=trans)
-            x = sp.Symbol("x")
-            sol = sp.solve(sp.Eq(lhs, rhs), x)
-            sol_str = ", ".join(str(s) for s in sol)
-            return {
-                "type": "equation_solving",
-                "operation": "solve",
-                "equation": f"{lhs} = {rhs}",
-                "result": sol_str,
-                "latex": f"x = {sp.latex(sol[0]) if sol else 'None'}",
-            }
+        # Equation solving: "solve 2x + 5 = 15" or "Solve the quadratic equation x^2 - 5x + 6 = 0"
+        if "=" in q_lower:
+            raw_lhs, raw_rhs = q_lower.split("=", 1)
+            lhs_str = self._extract_math_side(raw_lhs, from_left=True).replace("^", "**").strip()
+            rhs_str = self._extract_math_side(raw_rhs, from_left=False).replace("^", "**").strip()
+            if lhs_str and rhs_str:
+                from sympy.parsing.sympy_parser import parse_expr, standard_transformations, implicit_multiplication_application
+                trans = standard_transformations + (implicit_multiplication_application,)
+                lhs = parse_expr(lhs_str, transformations=trans)
+                rhs = parse_expr(rhs_str, transformations=trans)
+                eq = sp.Eq(lhs, rhs)
+                free_syms = sorted(eq.free_symbols, key=lambda s: s.name)
+                target_sym = sp.Symbol("x") if sp.Symbol("x") in free_syms else (free_syms[0] if free_syms else sp.Symbol("x"))
+                sol = sp.solve(eq, target_sym)
+                sol_str = ", ".join(str(s) for s in sol)
+                return {
+                    "type": "equation_solving",
+                    "operation": "solve",
+                    "equation": f"{lhs} = {rhs}",
+                    "result": sol_str,
+                    "latex": f"{target_sym} = {', '.join(sp.latex(s) for s in sol) if sol else 'None'}",
+                }
 
         return None

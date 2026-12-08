@@ -33,9 +33,18 @@ def _make_router(monkeypatch: pytest.MonkeyPatch, primary: str | None, fallback:
     return ConversationRouter()
 
 
-def test_primary_llm_api_key_takes_priority(monkeypatch: pytest.MonkeyPatch) -> None:
-    router = _make_router(monkeypatch, "primary-test-key", "fallback-test-key")
-    assert router._llm_api_key == "primary-test-key"
+def test_gateway_key_takes_priority_over_legacy_key_for_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    router = _make_router(monkeypatch, "stale-legacy-key", "gateway-test-key")
+    assert router._llm_api_key == "gateway-test-key"
+
+
+def test_legacy_key_takes_priority_for_non_gateway_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("UNIGURU_ENVIRONMENT", raising=False)
+    monkeypatch.setenv("UNIGURU_LLM_URL", "http://custom-llm.internal:9000/generate")
+    monkeypatch.setenv("UNIGURU_LLM_API_KEY", "legacy-test-key")
+    monkeypatch.setenv("INFERENCE_GATEWAY_API_KEY", "gateway-test-key")
+    router = ConversationRouter()
+    assert router._llm_api_key == "legacy-test-key"
 
 
 def test_gateway_key_fallback_used_when_primary_absent(monkeypatch: pytest.MonkeyPatch) -> None:

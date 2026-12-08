@@ -1679,12 +1679,25 @@ class CentralOrchestrator:
         remaining_budget_ms = round(max(0.0, rem_final * 1000.0), 2) if rem_final is not None else 0.0
         qwen_calls = int(getattr(self._budget_state, "qwen_calls", 0) or 0)
         orch_status = "timeout" if budget_exhausted else ("completed" if decision == "answer" else decision)
+        gateway_host = urlparse((self.llm_url or "").strip()).hostname or ""
+        response_source = (
+            "hardcoded_fallback"
+            if self._last_synthesis_fallback
+            else (
+                "deterministic_tool"
+                if (math_results and verification.status == VerificationStatus.VERIFIED)
+                else ("policy_block" if decision in ("abstain", "block") else ("qwen" if qwen_calls > 0 else "error"))
+            )
+        )
 
         logger.info(
-            "Orchestration finished request_id=%s route=ROUTE_UNIGURU status=%s qwen_calls=%d planning_ms=%.1f synthesis_ms=%.1f correction_ms=%.1f verification_ms=%.1f total_ms=%.1f remaining_budget_ms=%.1f",
+            "Orchestration finished request_id=%s route=ROUTE_UNIGURU status=%s qwen_calls=%d host=%s response_source=%s fallback_used=%s planning_ms=%.1f synthesis_ms=%.1f correction_ms=%.1f verification_ms=%.1f total_ms=%.1f remaining_budget_ms=%.1f",
             request_id,
             orch_status,
             qwen_calls,
+            gateway_host,
+            response_source,
+            self._last_synthesis_fallback,
             planning_ms,
             synthesis_ms,
             correction_ms,
@@ -1719,6 +1732,17 @@ class CentralOrchestrator:
                 "status": orch_status,
                 "budget_exhausted": budget_exhausted,
                 "qwen_calls": qwen_calls,
+                "observability": {
+                    "request_id": request_id,
+                    "route": "ROUTE_UNIGURU",
+                    "query_type": plan.intent.value,
+                    "inference_client": "CentralOrchestrator._call_qwen",
+                    "qwen_called": qwen_calls > 0,
+                    "inference_attempts": qwen_calls,
+                    "gateway_host": gateway_host,
+                    "response_source": response_source,
+                    "fallback_used": self._last_synthesis_fallback,
+                },
                 "plan_reasoning": plan.reasoning,
                 "verification_explanation": verification.explanation,
                 "verification_latency_ms": verification_ms,

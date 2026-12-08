@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 from service.live_service import LiveUniGuruService
 from service.query_classifier import QueryType, classify_query
@@ -237,7 +238,20 @@ class ConversationRouter:
         self._llm_timeout = resolved_llm.timeout_seconds
         self._llm_connect_timeout = resolved_llm.connect_timeout_seconds
         self._llm_api_key = resolved_llm.api_key
+        self._using_gateway = resolved_llm.using_gateway
         self._missing_gateway_credentials = resolved_llm.missing_gateway_credentials
+        try:
+            self._llm_temperature = max(0.0, min(2.0, float(os.getenv("UNIGURU_TEMPERATURE", "0.2"))))
+        except ValueError:
+            self._llm_temperature = 0.2
+        try:
+            self._llm_top_p = max(0.05, min(1.0, float(os.getenv("UNIGURU_TOP_P", "0.9"))))
+        except ValueError:
+            self._llm_top_p = 0.9
+        try:
+            self._llm_max_retries = max(0, min(1, int(os.getenv("UNIGURU_LLM_MAX_RETRIES", "1"))))
+        except ValueError:
+            self._llm_max_retries = 1
         self._session_memory: OrderedDict[tuple[str, str], Dict[str, str]] = OrderedDict()
         self._session_memory_lock = threading.Lock()
 
@@ -357,12 +371,18 @@ class ConversationRouter:
     def llm_status(self) -> Dict[str, Any]:
         configured = bool(self._llm_url)
         internal_demo = self._llm_url.startswith("internal://")
+        using_gateway = bool(self._using_gateway)
+        missing_creds = bool(self._missing_gateway_credentials)
+        config_ready = configured and not missing_creds
         return {
             "configured": configured,
             "endpoint": self._llm_url or None,
             "model": self._llm_model or None,
             "internal_demo_mode": internal_demo,
-            "available": True,  # safety fallback is always available
+            "using_gateway": using_gateway,
+            "missing_gateway_credentials": missing_creds,
+            "config_ready": config_ready,
+            "available": config_ready,
         }
 
     def route_query(self, query: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -733,7 +753,13 @@ class ConversationRouter:
                         }
                         for idx, e in enumerate(orch_resp.evidence)
                     ],
-                    "source_type": "uploaded_document" if orch_resp.evidence else "central_intelligence",
+                    "source_type": (
+                        "hardcoded_fallback"
+                        if orch_resp.debug_trace.get("llm_fallback_used")
+                        else ("uploaded_document" if orch_resp.evidence else "central_intelligence")
+                    ),
+                    "fallback_used": bool(orch_resp.debug_trace.get("llm_fallback_used", False)),
+                    "observability": orch_resp.debug_trace.get("observability"),
                 })
                 return router_payload
 
@@ -832,6 +858,8 @@ class ConversationRouter:
         answer = llm_result["answer"]
         if warning and "I don't have enough verified information" not in answer:
             answer = f"{warning} {answer}"
+        fallback_used = bool(llm_result.get("fallback_used", False))
+        source_type = str(llm_result.get("source_type") or ("hardcoded_fallback" if fallback_used else "llm_general_knowledge"))
         response = self._build_router_contract_response(
             decision="answer",
             answer=answer,
@@ -843,21 +871,66 @@ class ConversationRouter:
             governance_allowed=True,
             governance_reason=llm_result["governance_reason"],
         )
+        obs = dict(llm_result.get("observability") or {})
+        obs["query_type"] = query_type.value
+        _LOGGER.info(
+            "ROUTE_LLM completed request_id=%s route=%s query_type=%s client=%s qwen_called=%s attempts=%s host=%s http_status=%s exc=%s timeout=%s source=%s fallback_used=%s fallback_reason=%s",
+            obs.get("request_id"),
+            obs.get("route"),
+            obs.get("query_type"),
+            obs.get("inference_client"),
+            obs.get("qwen_called"),
+            obs.get("inference_attempts"),
+            obs.get("gateway_host"),
+            obs.get("http_status"),
+            obs.get("exception_category"),
+            obs.get("timeout_category"),
+            obs.get("response_source"),
+            fallback_used,
+            llm_result.get("fallback_reason"),
+        )
         response.update(
-            source_type="llm_general_knowledge",
+            source_type=source_type,
+            fallback_used=fallback_used,
+            fallback_reason=llm_result.get("fallback_reason"),
+            observability=obs,
             verified=False,
             retrieved_evidence=False,
             retrieval_performed=False,
         )
         return response
 
+    @staticmethod
+    def _gateway_host(url: str) -> str:
+        try:
+            return urlparse((url or "").strip()).hostname or ""
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _classify_http_failure(status_code: Optional[int]) -> tuple[str, str]:
+        if status_code == 401:
+            return "authentication_failure", "http_401"
+        if status_code == 403:
+            return "authorization_failure", "http_403"
+        if status_code == 429:
+            return "rate_or_queue_limit", "http_429"
+        if status_code == 503:
+            return "service_unavailable", "http_503"
+        if status_code == 504:
+            return "generation_timeout", "http_504"
+        if status_code:
+            return f"http_error_{status_code}", f"http_{status_code}"
+        return "http_error", "http_error"
+
     def _request_llm(
         self,
         query: str,
         session_id: Optional[str],
         context: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, str]:
+    ) -> Dict[str, Any]:
         context = context or {}
+        request_id = str(context.get("request_id") or uuid.uuid4())
         target_lang = str(context.get("target_language") or context.get("source_language") or "en").lower()
 
         task_hint = context.get("task_hint")
@@ -882,42 +955,90 @@ class ConversationRouter:
         followup_intent = context.get("followup_intent")
         prev_query = context.get("previous_query")
         prev_answer = context.get("previous_answer")
+        gateway_host = self._gateway_host(self._llm_url)
 
-        def _fallback_answer() -> str:
+        def _fallback_result(
+            *,
+            reason_code: str,
+            reason: str,
+            governance_reason: str,
+            qwen_called: bool,
+            attempts: int,
+            http_status: Optional[int] = None,
+            exception_category: Optional[str] = None,
+            timeout_category: Optional[str] = None,
+            use_demo_answer: bool = False,
+        ) -> Dict[str, Any]:
             if isinstance(followup_intent, FollowupIntent) and followup_intent.is_followup:
-                return apply_followup_fallback(followup_intent, prev_query, prev_answer)
-            return self._build_local_demo_answer(query)
+                ans = apply_followup_fallback(followup_intent, prev_query, prev_answer)
+            elif use_demo_answer:
+                ans = self._build_local_demo_answer(query)
+            else:
+                ans = (
+                    "The AI inference service is currently unavailable or timed out. "
+                    "Please try again later."
+                )
+            return {
+                "answer": ans,
+                "reason": reason,
+                "governance_reason": governance_reason,
+                "fallback_used": True,
+                "fallback_reason": reason_code,
+                "source_type": "hardcoded_fallback",
+                "observability": {
+                    "request_id": request_id,
+                    "route": RouteTarget.ROUTE_LLM.value,
+                    "inference_client": "ConversationRouter._request_llm",
+                    "qwen_called": qwen_called,
+                    "inference_attempts": attempts,
+                    "gateway_host": gateway_host,
+                    "http_status": http_status,
+                    "exception_category": exception_category,
+                    "timeout_category": timeout_category,
+                    "response_source": "hardcoded_fallback",
+                    "fallback_used": True,
+                    "fallback_reason": reason_code,
+                },
+            }
 
         if self._llm_url.startswith("internal://"):
-            return {
-                "answer": _fallback_answer(),
-                "reason": "ROUTE_LLM served by internal demo mode.",
-                "governance_reason": "Delegated to internal safety LLM fallback.",
-            }
+            return _fallback_result(
+                reason_code="internal_demo_mode",
+                reason="ROUTE_LLM configured in internal demo mode without an LLM endpoint.",
+                governance_reason="Inference endpoint is configured as internal://demo-llm.",
+                qwen_called=False,
+                attempts=0,
+                use_demo_answer=True,
+            )
 
         if not self._llm_url:
-            return {
-                "answer": _fallback_answer(),
-                "reason": "ROUTE_LLM selected but UNIGURU_LLM_URL is not configured.",
-                "governance_reason": "LLM route unavailable because no endpoint is configured.",
-            }
+            return _fallback_result(
+                reason_code="unconfigured_endpoint",
+                reason="ROUTE_LLM selected but UNIGURU_LLM_URL is not configured.",
+                governance_reason="LLM route unavailable because no endpoint is configured.",
+                qwen_called=False,
+                attempts=0,
+            )
 
         if self._missing_gateway_credentials and os.getenv("UNIGURU_ENVIRONMENT", "").strip().lower() == "production":
-            return {
-                "answer": _fallback_answer(),
-                "reason": "ROUTE_LLM gateway authentication credentials are missing.",
-                "governance_reason": "Configuration error: UNIGURU_LLM_API_KEY and INFERENCE_GATEWAY_API_KEY are both missing for inference gateway.",
-            }
+            return _fallback_result(
+                reason_code="missing_gateway_credentials",
+                reason="ROUTE_LLM gateway authentication credentials are missing.",
+                governance_reason="Configuration error: UNIGURU_LLM_API_KEY and INFERENCE_GATEWAY_API_KEY are both missing for inference gateway.",
+                qwen_called=False,
+                attempts=0,
+            )
 
         llm_url_lower = self._llm_url.lower()
         is_openai_chat_style = "/openai/v1/chat/completions" in llm_url_lower or llm_url_lower.endswith("/chat/completions")
 
         if is_openai_chat_style:
-            # Groq/OpenAI-compatible payload.
             sanitized_payload = {
                 "model": self._llm_model,
                 "messages": messages,
                 "max_tokens": max_tokens,
+                "temperature": self._llm_temperature,
+                "top_p": self._llm_top_p,
                 "stream": False,
             }
         else:
@@ -930,6 +1051,8 @@ class ConversationRouter:
                 "session_id": session_id,
                 "language": target_lang,
                 "max_new_tokens": max_tokens,
+                "temperature": self._llm_temperature,
+                "top_p": self._llm_top_p,
                 "stream": False,
             }
             sanitized_payload = {key: value for key, value in payload.items() if value is not None}
@@ -937,29 +1060,119 @@ class ConversationRouter:
         if self._llm_api_key:
             headers["Authorization"] = f"Bearer {self._llm_api_key}"
 
-        try:
-            response = requests.post(
-                self._llm_url,
-                json=sanitized_payload,
-                headers=headers,
-                timeout=(self._llm_connect_timeout, self._llm_timeout),
-                proxies={"http": None, "https": None},
+        deadline = time.monotonic() + float(self._llm_timeout)
+        max_attempts = 1 + self._llm_max_retries
+        attempts_made = 0
+        last_status: Optional[int] = None
+        last_exc_cat: Optional[str] = None
+        last_timeout_cat: Optional[str] = None
+        last_reason_code = "request_error"
+        last_failure_category = "request_error"
+        data: Optional[Dict[str, Any]] = None
+
+        for attempt in range(1, max_attempts + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.25:
+                last_timeout_cat = "overall_deadline"
+                last_reason_code = "read_timeout"
+                last_failure_category = "read_timeout"
+                break
+            attempts_made = attempt
+            read_t = min(float(self._llm_timeout), remaining)
+            conn_t = min(float(self._llm_connect_timeout), remaining)
+            try:
+                response = requests.post(
+                    self._llm_url,
+                    json=sanitized_payload,
+                    headers=headers,
+                    timeout=(conn_t, read_t),
+                    proxies={"http": None, "https": None},
+                )
+                last_status = response.status_code
+                if response.status_code in (429, 502, 503, 504):
+                    last_exc_cat = f"HTTP_{response.status_code}"
+                    last_failure_category, last_reason_code = self._classify_http_failure(response.status_code)
+                    if response.status_code == 504:
+                        last_timeout_cat = "gateway_timeout"
+                    if attempt < max_attempts and (deadline - time.monotonic()) > 0.5:
+                        _LOGGER.warning(
+                            "ROUTE_LLM transient HTTP %s from host=%s request_id=%s; retrying (%d/%d)",
+                            response.status_code,
+                            gateway_host,
+                            request_id,
+                            attempt,
+                            max_attempts,
+                        )
+                        time.sleep(0.1)
+                        continue
+                    response.raise_for_status()
+                response.raise_for_status()
+                try:
+                    parsed_data = response.json()
+                except Exception as exc:
+                    last_exc_cat = type(exc).__name__
+                    last_reason_code = "malformed_response"
+                    last_failure_category = "malformed_response"
+                    break
+                if not isinstance(parsed_data, dict):
+                    last_exc_cat = f"InvalidPayload:{type(parsed_data).__name__}"
+                    last_reason_code = "malformed_response"
+                    last_failure_category = "malformed_response"
+                    break
+                data = parsed_data
+                break
+            except requests.exceptions.ConnectTimeout as exc:
+                last_exc_cat = type(exc).__name__
+                last_timeout_cat = "connect_timeout"
+                last_reason_code = "connect_timeout"
+                last_failure_category = "connect_timeout"
+                break
+            except requests.exceptions.ReadTimeout as exc:
+                last_exc_cat = type(exc).__name__
+                last_timeout_cat = "read_timeout"
+                last_reason_code = "read_timeout"
+                last_failure_category = "read_timeout"
+                break
+            except requests.exceptions.ConnectionError as exc:
+                last_exc_cat = type(exc).__name__
+                last_reason_code = "connection_error"
+                last_failure_category = "connection_failure"
+                break
+            except requests.exceptions.HTTPError as exc:
+                last_exc_cat = type(exc).__name__
+                status_code = getattr(getattr(exc, "response", None), "status_code", last_status)
+                last_status = status_code
+                last_failure_category, last_reason_code = self._classify_http_failure(status_code)
+                break
+            except Exception as exc:
+                last_exc_cat = type(exc).__name__
+                last_reason_code = "request_error"
+                last_failure_category = "request_error"
+                break
+
+        if data is None:
+            _LOGGER.warning(
+                "ROUTE_LLM request failed request_id=%s host=%s status=%s failure_category=%s error_type=%s timeout_category=%s attempts=%d",
+                request_id,
+                gateway_host,
+                last_status,
+                last_failure_category,
+                last_exc_cat,
+                last_timeout_cat,
+                attempts_made,
             )
-            response.raise_for_status()
-            data = response.json()
-        except Exception as exc:
-            status_code = getattr(getattr(exc, "response", None), "status_code", None)
-            logger.warning(
-                "ROUTE_LLM request failed (status=%s, error_type=%s)",
-                status_code,
-                type(exc).__name__,
+            res = _fallback_result(
+                reason_code=last_reason_code,
+                reason="ROUTE_LLM request to configured endpoint failed.",
+                governance_reason=f"LLM route returned an integration failure ({last_failure_category}).",
+                qwen_called=attempts_made > 0,
+                attempts=attempts_made,
+                http_status=last_status,
+                exception_category=last_exc_cat,
+                timeout_category=last_timeout_cat,
             )
-            demo_ans = _fallback_answer()
-            return {
-                "answer": demo_ans,
-                "reason": "ROUTE_LLM request to configured endpoint failed.",
-                "governance_reason": f"LLM route returned an integration failure: {exc}",
-            }
+            res["observability"]["failure_category"] = last_failure_category
+            return res
 
         answer = str(
             data.get("answer")
@@ -977,12 +1190,37 @@ class ConversationRouter:
             ).strip()
 
         if not answer:
-            answer = _fallback_answer()
+            return _fallback_result(
+                reason_code="empty_response",
+                reason="ROUTE_LLM received an empty response from configured endpoint.",
+                governance_reason="LLM endpoint returned an empty content payload.",
+                qwen_called=True,
+                attempts=attempts_made,
+                http_status=last_status or 200,
+                exception_category="EmptyResponse",
+            )
 
         return {
             "answer": answer,
             "reason": "ROUTE_LLM policy applied via configured LLM endpoint.",
             "governance_reason": "Delegated open-chat response through configured LLM service.",
+            "fallback_used": False,
+            "fallback_reason": None,
+            "source_type": "llm_general_knowledge",
+            "observability": {
+                "request_id": request_id,
+                "route": RouteTarget.ROUTE_LLM.value,
+                "inference_client": "ConversationRouter._request_llm",
+                "qwen_called": True,
+                "inference_attempts": attempts_made,
+                "gateway_host": gateway_host,
+                "http_status": last_status or 200,
+                "exception_category": None,
+                "timeout_category": None,
+                "response_source": "qwen",
+                "fallback_used": False,
+                "fallback_reason": None,
+            },
         }
 
     @staticmethod
@@ -1035,27 +1273,13 @@ class ConversationRouter:
         lower = text.lower().strip("?!. ")
 
         # ── Math ─────────────────────────────────────────────────────────────
-        math_match = re.search(
-            r"(-?\d+(?:\.\d+)?)\s*([+\-*/])\s*(-?\d+(?:\.\d+)?)",
-            lower,
-        )
-        if math_match:
-            left, operator, right = math_match.groups()
-            first, second = float(left), float(right)
-            if operator == "+":
-                result = first + second
-            elif operator == "-":
-                result = first - second
-            elif operator == "*":
-                result = first * second
-            elif second != 0:
-                result = first / second
-            else:
-                return "Division by zero is undefined."
-            rendered = str(int(result)) if isinstance(result, float) and result.is_integer() else str(result)
-            a = str(int(first)) if first.is_integer() else str(first)
-            b = str(int(second)) if second.is_integer() else str(second)
-            return f"{a} {operator} {b} = **{rendered}**"
+        try:
+            from backend.intelligence.tools.computation_tool import ComputationTool
+            arith = ComputationTool()._compute_arithmetic(lower)
+            if arith and arith.get("expression") and arith.get("result"):
+                return f"{arith['expression']} = **{arith['result']}**"
+        except Exception:
+            pass
 
         faq_answer = ConversationRouter._curated_faq_answer(query)
         if faq_answer is not None:
@@ -1080,117 +1304,125 @@ class ConversationRouter:
                 "```python\ndef reverse_string(text: str) -> str:\n    return text[::-1]\n```\n\n"
                 "Python slicing with a step of `-1` returns the characters in reverse order."
             )
-        if re.search(r"\bfastapi\b", lower):
-            return (
-                "FastAPI is a modern Python web framework for building APIs quickly. It uses Python type "
-                "annotations for automatic request validation and generates OpenAPI docs automatically. "
-                "Built on Starlette and Pydantic, it is one of the fastest Python frameworks available."
-            )
-        if re.search(r"\bdjango\b", lower):
-            return (
-                "Django is a high-level Python web framework that encourages rapid development. It follows "
-                "the 'batteries included' philosophy, providing an ORM, admin panel, authentication, and more out of the box."
-            )
-        if re.search(r"\bflask\b", lower):
-            return (
-                "Flask is a lightweight Python web framework. It is minimalist and gives you full control "
-                "over the components you use, making it great for small APIs and microservices."
-            )
-        if re.search(r"\breact\b", lower):
-            return (
-                "React is a JavaScript library developed by Meta for building user interfaces. It uses a "
-                "component-based architecture and a virtual DOM for efficient UI updates."
-            )
-        if re.search(r"\bnodejs?\b|node\.js\b", lower):
-            return (
-                "Node.js is a JavaScript runtime built on Chrome's V8 engine that allows you to run JavaScript "
-                "on the server side. It is event-driven and non-blocking, great for I/O-heavy applications."
-            )
-        if re.search(r"\bjavascript\b|\bjs\b", lower):
-            return (
-                "JavaScript is the primary programming language of the web. It runs in browsers to make "
-                "pages interactive, and also on servers via Node.js. Modern JS (ES6+) supports classes, "
-                "modules, async/await, and much more."
-            )
-        if re.search(r"\btypescript\b", lower):
-            return (
-                "TypeScript is a superset of JavaScript developed by Microsoft. It adds static type "
-                "annotations which help catch bugs at compile time and improve code maintainability."
-            )
-        if re.search(r"\bc\+\+\b", lower):
-            return (
-                "C++ is a high-performance, general-purpose programming language. It extends C with "
-                "object-oriented features and is widely used in game development, operating systems, and embedded systems."
-            )
-        if re.search(r"\brust\b", lower):
-            return (
-                "Rust is a systems programming language focused on safety, speed, and concurrency. "
-                "It prevents memory safety bugs at compile time without a garbage collector."
-            )
-        if re.search(r"\bgolang\b|\bgo\b", lower):
-            return (
-                "Go (Golang) is an open-source language developed by Google. It is statically typed, compiled, "
-                "and known for its simplicity, fast compilation, and built-in concurrency support."
-            )
-        if re.search(r"\bpython\b", lower):
-            return (
-                "Python is a high-level, general-purpose programming language known for its clean, readable "
-                "syntax. It is widely used in web development, data science, machine learning, automation, "
-                "and scripting. Popular frameworks include Django, Flask, and FastAPI."
-            )
 
-        # ── AI / ML / CS concepts ─────────────────────────────────────────────
-        if "machine learning" in lower or re.search(r"\b\bml\b\b", lower):
-            return (
-                "Machine learning (ML) is a branch of AI where systems learn from data to make predictions "
-                "or decisions without being explicitly programmed. Key types include supervised learning, "
-                "unsupervised learning, and reinforcement learning."
+        is_code_or_task_request = bool(
+            re.search(
+                r"\b(?:write|create|build|implement|generate|code|program|script|function|class|algorithm|classify|classification|finding|find|solve|fix|debug|how\s+to)\b",
+                lower,
             )
-        if re.search(r"\bdeep learning\b", lower):
-            return (
-                "Deep learning is a subset of machine learning that uses multi-layer neural networks to learn "
-                "representations of data. It powers image recognition, speech recognition, and large language models."
-            )
-        if re.search(r"\b(?:nlp|natural language processing)\b", lower):
-            return (
-                "Natural Language Processing (NLP) is a field of AI that enables computers to understand, "
-                "interpret, and generate human language. Applications include chatbots, translation, sentiment "
-                "analysis, and text summarization."
-            )
-        if re.search(r"\b(?:ai|artificial intelligence)\b", lower):
-            return (
-                "Artificial Intelligence (AI) is the simulation of human intelligence by machines. It includes "
-                "subfields like machine learning, deep learning, computer vision, and NLP. AI is used in "
-                "healthcare, finance, robotics, and many other domains."
-            )
-        if "recursion" in lower:
-            return (
-                "Recursion is a programming technique where a function solves a problem by calling itself on "
-                "a smaller input. Every recursive function needs a **base case** to stop the calls. "
-                "Example: `factorial(n) = n * factorial(n-1)`, base case: `factorial(0) = 1`."
-            )
-        if re.search(r"\bapi\b", lower):
-            return (
-                "An API (Application Programming Interface) is a set of rules that allows different software "
-                "applications to communicate with each other. REST APIs use HTTP methods like GET, POST, PUT, DELETE."
-            )
-        if re.search(r"\bdatabase\b|\bsql\b", lower):
-            return (
-                "A database is an organized collection of structured data. SQL is used to interact with "
-                "relational databases like PostgreSQL, MySQL, and SQLite. NoSQL databases like MongoDB "
-                "store unstructured or semi-structured data."
-            )
-        if re.search(r"\bgit\b", lower):
-            return (
-                "Git is a distributed version control system that tracks changes in source code. Key concepts "
-                "include commits, branches, merges, and pull requests. GitHub, GitLab, and Bitbucket are "
-                "popular platforms for hosting Git repositories."
-            )
-        if re.search(r"\bdocker\b", lower):
-            return (
-                "Docker is a platform for containerizing applications. Containers package code and dependencies "
-                "together so the app runs consistently across environments."
-            )
+        )
+        if not is_code_or_task_request:
+            if re.search(r"\bfastapi\b", lower):
+                return (
+                    "FastAPI is a modern Python web framework for building APIs quickly. It uses Python type "
+                    "annotations for automatic request validation and generates OpenAPI docs automatically. "
+                    "Built on Starlette and Pydantic, it is one of the fastest Python frameworks available."
+                )
+            if re.search(r"\bdjango\b", lower):
+                return (
+                    "Django is a high-level Python web framework that encourages rapid development. It follows "
+                    "the 'batteries included' philosophy, providing an ORM, admin panel, authentication, and more out of the box."
+                )
+            if re.search(r"\bflask\b", lower):
+                return (
+                    "Flask is a lightweight Python web framework. It is minimalist and gives you full control "
+                    "over the components you use, making it great for small APIs and microservices."
+                )
+            if re.search(r"\breact\b", lower):
+                return (
+                    "React is a JavaScript library developed by Meta for building user interfaces. It uses a "
+                    "component-based architecture and a virtual DOM for efficient UI updates."
+                )
+            if re.search(r"\bnodejs?\b|node\.js\b", lower):
+                return (
+                    "Node.js is a JavaScript runtime built on Chrome's V8 engine that allows you to run JavaScript "
+                    "on the server side. It is event-driven and non-blocking, great for I/O-heavy applications."
+                )
+            if re.search(r"\bjavascript\b|\bjs\b", lower):
+                return (
+                    "JavaScript is the primary programming language of the web. It runs in browsers to make "
+                    "pages interactive, and also on servers via Node.js. Modern JS (ES6+) supports classes, "
+                    "modules, async/await, and much more."
+                )
+            if re.search(r"\btypescript\b", lower):
+                return (
+                    "TypeScript is a superset of JavaScript developed by Microsoft. It adds static type "
+                    "annotations which help catch bugs at compile time and improve code maintainability."
+                )
+            if re.search(r"\bc\+\+\b", lower):
+                return (
+                    "C++ is a high-performance, general-purpose programming language. It extends C with "
+                    "object-oriented features and is widely used in game development, operating systems, and embedded systems."
+                )
+            if re.search(r"\brust\b", lower):
+                return (
+                    "Rust is a systems programming language focused on safety, speed, and concurrency. "
+                    "It prevents memory safety bugs at compile time without a garbage collector."
+                )
+            if re.search(r"\bgolang\b|\bgo\s+language\b", lower):
+                return (
+                    "Go (Golang) is an open-source language developed by Google. It is statically typed, compiled, "
+                    "and known for its simplicity, fast compilation, and built-in concurrency support."
+                )
+            if re.search(r"\bpython\b", lower):
+                return (
+                    "Python is a high-level, general-purpose programming language known for its clean, readable "
+                    "syntax. It is widely used in web development, data science, machine learning, automation, "
+                    "and scripting. Popular frameworks include Django, Flask, and FastAPI."
+                )
+
+            # ── AI / ML / CS concepts ─────────────────────────────────────────────
+            if "machine learning" in lower or re.search(r"\b\bml\b\b", lower):
+                return (
+                    "Machine learning (ML) is a branch of AI where systems learn from data to make predictions "
+                    "or decisions without being explicitly programmed. Key types include supervised learning, "
+                    "unsupervised learning, and reinforcement learning."
+                )
+            if re.search(r"\bdeep learning\b", lower):
+                return (
+                    "Deep learning is a subset of machine learning that uses multi-layer neural networks to learn "
+                    "representations of data. It powers image recognition, speech recognition, and large language models."
+                )
+            if re.search(r"\b(?:nlp|natural language processing)\b", lower):
+                return (
+                    "Natural Language Processing (NLP) is a field of AI that enables computers to understand, "
+                    "interpret, and generate human language. Applications include chatbots, translation, sentiment "
+                    "analysis, and text summarization."
+                )
+            if re.search(r"\b(?:ai|artificial intelligence)\b", lower):
+                return (
+                    "Artificial Intelligence (AI) is the simulation of human intelligence by machines. It includes "
+                    "subfields like machine learning, deep learning, computer vision, and NLP. AI is used in "
+                    "healthcare, finance, robotics, and many other domains."
+                )
+            if "recursion" in lower:
+                return (
+                    "Recursion is a programming technique where a function solves a problem by calling itself on "
+                    "a smaller input. Every recursive function needs a **base case** to stop the calls. "
+                    "Example: `factorial(n) = n * factorial(n-1)`, base case: `factorial(0) = 1`."
+                )
+            if re.search(r"\bapi\b", lower):
+                return (
+                    "An API (Application Programming Interface) is a set of rules that allows different software "
+                    "applications to communicate with each other. REST APIs use HTTP methods like GET, POST, PUT, DELETE."
+                )
+            if re.search(r"\bdatabase\b|\bsql\b", lower):
+                return (
+                    "A database is an organized collection of structured data. SQL is used to interact with "
+                    "relational databases like PostgreSQL, MySQL, and SQLite. NoSQL databases like MongoDB "
+                    "store unstructured or semi-structured data."
+                )
+            if re.search(r"\bgit\b", lower):
+                return (
+                    "Git is a distributed version control system that tracks changes in source code. Key concepts "
+                    "include commits, branches, merges, and pull requests. GitHub, GitLab, and Bitbucket are "
+                    "popular platforms for hosting Git repositories."
+                )
+            if re.search(r"\bdocker\b", lower):
+                return (
+                    "Docker is a platform for containerizing applications. Containers package code and dependencies "
+                    "together so the app runs consistently across environments."
+                )
 
         # ── General science ───────────────────────────────────────────────────
         if "gravity" in lower:
