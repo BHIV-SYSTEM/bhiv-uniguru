@@ -1,0 +1,439 @@
+
+name: UniGuru Yotta Runtime Diagnostic
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_type:
+        description: "Select runtime environment"
+        required: true
+        type: choice
+        default: github-cpu
+        options:
+          - github-cpu
+          - gpu-self-hosted
+
+      image_tag:
+        description: "Docker Hub image tag"
+        required: true
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uniguru-runtime-diagnostic
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: blackhole119/uniguru-llm-gpu
+  CONTAINER_NAME: uniguru-yotta-test
+
+jobs:
+
+  runtime-test:
+    name: Reproduce Yotta container deployment
+
+    runs-on: ${{ inputs.runner_type == 'gpu-self-hosted' && 'uniguru-gpu' || 'ubuntu-latest' }}
+
+    timeout-minutes: 45
+
+    steps:
+
+      # ======================================================
+      # 1. HOST DIAGNOSTICS
+      # ======================================================
+
+      - name: Inspect runner environment
+        run: |
+          echo "========== SYSTEM =========="
+          uname -a
+          lscpu
+          free -h
+          df -h
+
+          echo "========== DOCKER =========="
+          docker version
+
+          echo "========== GPU =========="
+          if command -v nvidia-smi >/dev/null 2>&1; then
+            nvidia-smi
+          else
+            echo "NVIDIA GPU unavailable on this runner."
+          fi
+
+      # ======================================================
+      # 2. PULL PRODUCTION IMAGE
+      # ======================================================
+
+      - name: Pull production image
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          docker pull "$IMAGE_NAME:$IMAGE_TAG"
+
+          docker image inspect "$IMAGE_NAME:$IMAGE_TAG" \
+            --format='Image ID: {{.Id}}'
+
+          docker image inspect "$IMAGE_NAME:$IMAGE_TAG" \
+            --format='Entrypoint: {{json .Config.Entrypoint}}'
+
+          docker image inspect "$IMAGE_NAME:$IMAGE_TAG" \
+            --format='User: {{.Config.User}}'
+
+          docker image inspect "$IMAGE_NAME:$IMAGE_TAG" \
+            --format='Exposed ports: {{json .Config.ExposedPorts}}'
+
+          docker image inspect "$IMAGE_NAME:$IMAGE_TAG" \
+            --format='Healthcheck: {{json .Config.Healthcheck}}'
+
+      # ======================================================
+      # 3. CREATE RUNTIME CONFIGURATION
+      # ======================================================
+
+      - name: Create Yotta-equivalent environment
+        run: |
+          set -euo pipefail
+
+          umask 077
+
+          API_KEY="$(openssl rand -hex 32)"
+
+          echo "::add-mask::$API_KEY"
+          echo "TEST_API_KEY=$API_KEY" >> "$GITHUB_ENV"
+
+          cat > runtime.env <<EOF
+          INFERENCE_GATEWAY_API_KEY=$API_KEY
+          INFERENCE_AUTH_REQUIRED=true
+          UNIGURU_ENVIRONMENT=production
+          INFERENCE_GATEWAY_HOST=0.0.0.0
+          INFERENCE_GATEWAY_PORT=8001
+          INFERENCE_RUNTIME_MODE=cuda
+          INFERENCE_REQUIRE_GPU=true
+          INFERENCE_ALLOW_CPU_FALLBACK=false
+          LLAMA_SERVER_BIN=/opt/llama/bin/llama-server
+          LLAMA_SERVER_URL=http://127.0.0.1:8080
+          UNIGURU_MODELS_DIR=/models
+          UNIGURU_GGUF_MODEL_PATH=/models/active/model.gguf
+          MODEL_INFERENCE_BACKEND=llama.cpp
+          MODEL_GPU_LAYERS=99
+          MODEL_QUANTIZATION=Q4_K_M
+          MODEL_CONTEXT_LENGTH=4096
+          MODEL_MAX_GENERATION_TOKENS=1024
+          MODEL_MAX_CONCURRENT_GENERATIONS=1
+          MODEL_QUEUE_CAPACITY=16
+          MODEL_INFERENCE_THREADS=2
+          MODEL_MAX_INFERENCE_THREADS=4
+          MODEL_UPDATE_ENABLED=false
+          MODEL_UPDATE_STARTUP_CHECK=false
+          MODEL_AUTO_DEPLOY_ENABLED=false
+          INFERENCE_QUEUE_WAIT_TIMEOUT_SECONDS=25
+          INFERENCE_GENERATION_TIMEOUT_SECONDS=145
+          INFERENCE_MIN_AVAILABLE_MEMORY_MB=2048
+          EOF
+
+          chmod 600 runtime.env
+
+      # ======================================================
+      # 4. IMAGE PRE-FLIGHT CHECKS
+      # ======================================================
+
+      - name: Validate production image internals
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          docker run --rm \
+            --entrypoint /bin/bash \
+            "$IMAGE_NAME:$IMAGE_TAG" \
+            -c '
+              set -e
+
+              echo "========== USER =========="
+              id
+
+              echo "========== PYTHON =========="
+              python --version
+
+              echo "========== ENTRYPOINT =========="
+              bash -n /usr/local/bin/uniguru-entrypoint
+
+              echo "========== GATEWAY =========="
+              python -c "from inference.gateway import app; print(app.title)"
+
+              echo "========== MODEL STORAGE =========="
+              ls -ld /models
+              test -w /models
+              echo "Model storage is writable."
+
+              echo "========== LLAMA BINARY =========="
+              ls -lh /opt/llama/bin/llama-server
+
+              echo "========== SHARED LIBRARIES =========="
+              ldd /opt/llama/bin/llama-server || true
+
+              echo "========== MODEL MANIFEST =========="
+              cat /app/deploy/model_release_manifest.json
+            '
+
+      # ======================================================
+      # 5. START ORIGINAL PRODUCTION CONTAINER
+      # ======================================================
+
+      - name: Start container using original entrypoint
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          RUNNER_TYPE: ${{ inputs.runner_type }}
+        run: |
+          set -euo pipefail
+
+          docker volume create \
+            "uniguru-models-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          GPU_ARGS=()
+
+          if [ "$RUNNER_TYPE" = "gpu-self-hosted" ]; then
+            GPU_ARGS=(--gpus all)
+          fi
+
+          docker run -d \
+            --name "$CONTAINER_NAME" \
+            "${GPU_ARGS[@]}" \
+            --env-file runtime.env \
+            --cpus 4 \
+            --memory 16g \
+            --shm-size 2g \
+            -p 127.0.0.1:18001:8001 \
+            -v "uniguru-models-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}:/models" \
+            --health-interval 30s \
+            --health-timeout 10s \
+            --health-start-period 900s \
+            --health-retries 5 \
+            "$IMAGE_NAME:$IMAGE_TAG"
+
+          echo "Production container started."
+
+      # ======================================================
+      # 6. MONITOR CONTAINER STARTUP
+      # ======================================================
+
+      - name: Monitor production startup
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 120); do
+
+            echo ""
+            echo "========== ATTEMPT $attempt =========="
+
+            STATUS="$(docker inspect \
+              --format='{{.State.Status}}' \
+              "$CONTAINER_NAME")"
+
+            echo "Container status: $STATUS"
+
+            docker logs --tail 25 "$CONTAINER_NAME" 2>&1 || true
+
+            if [ "$STATUS" = "exited" ] || \
+               [ "$STATUS" = "dead" ]; then
+
+              echo "Container terminated during startup."
+
+              docker inspect \
+                --format='ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} Error={{.State.Error}}' \
+                "$CONTAINER_NAME"
+
+              exit 1
+            fi
+
+            if curl -fsS --max-time 5 \
+              http://127.0.0.1:18001/ready \
+              > readiness.json; then
+
+              cat readiness.json
+
+              echo "Inference gateway is ready."
+              exit 0
+
+            fi
+
+            docker stats --no-stream "$CONTAINER_NAME" || true
+
+            sleep 10
+
+          done
+
+          echo "Container startup timed out."
+          exit 1
+
+      # ======================================================
+      # 7. HEALTH AND READINESS
+      # ======================================================
+
+      - name: Verify health and readiness
+        run: |
+          set -euo pipefail
+
+          curl -fsS \
+            http://127.0.0.1:18001/health \
+            | tee health.json
+
+          curl -fsS \
+            http://127.0.0.1:18001/ready \
+            | tee readiness.json
+
+          python3 <<'PY'
+          import json
+
+          health = json.load(open("health.json"))
+          ready = json.load(open("readiness.json"))
+
+          assert health["status"] == "ok"
+          assert health["effective_runtime"] == "cuda"
+          assert health["gpu_available"] is True
+          assert health["model_loaded"] is True
+          assert ready["inference_ready"] is True
+
+          print("CUDA runtime validation passed.")
+          PY
+
+      # ======================================================
+      # 8. AUTHENTICATION TEST
+      # ======================================================
+
+      - name: Verify API authentication
+        run: |
+          set -euo pipefail
+
+          BASE_URL="http://127.0.0.1:18001"
+
+          MISSING_KEY_STATUS="$(curl -sS \
+            -o /dev/null \
+            -w '%{http_code}' \
+            "$BASE_URL/v1/models")"
+
+          INVALID_KEY_STATUS="$(curl -sS \
+            -o /dev/null \
+            -w '%{http_code}' \
+            -H "Authorization: Bearer invalid-key" \
+            "$BASE_URL/v1/models")"
+
+          echo "Missing key: HTTP $MISSING_KEY_STATUS"
+          echo "Invalid key: HTTP $INVALID_KEY_STATUS"
+
+          test "$MISSING_KEY_STATUS" = "401"
+          test "$INVALID_KEY_STATUS" = "401"
+
+          curl -fsS \
+            -H "Authorization: Bearer $TEST_API_KEY" \
+            "$BASE_URL/v1/models" \
+            | tee models.json
+
+      # ======================================================
+      # 9. REAL INFERENCE TEST
+      # ======================================================
+
+      - name: Test actual model inference
+        run: |
+          set -euo pipefail
+
+          curl -fsS \
+            --max-time 180 \
+            -X POST \
+            http://127.0.0.1:18001/v1/chat/completions \
+            -H "Authorization: Bearer $TEST_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "model": "uniguru-qwen2.5-7b-edu",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "Explain photosynthesis in three sentences."
+                }
+              ],
+              "temperature": 0,
+              "max_tokens": 128,
+              "stream": false
+            }' | tee inference-response.json
+
+          python3 <<'PY'
+          import json
+
+          result = json.load(open("inference-response.json"))
+          answer = result["choices"][0]["message"]["content"]
+
+          assert isinstance(answer, str)
+          assert answer.strip()
+
+          print("Inference successful.")
+          print(answer)
+          PY
+
+      # ======================================================
+      # 10. COLLECT DIAGNOSTIC EVIDENCE
+      # ======================================================
+
+      - name: Collect runtime diagnostics
+        if: always()
+        run: |
+          mkdir -p diagnostics
+
+          docker ps -a \
+            --filter "name=^/${CONTAINER_NAME}$" \
+            > diagnostics/containers.txt
+
+          docker logs --timestamps "$CONTAINER_NAME" \
+            > diagnostics/container.log 2>&1 || true
+
+          docker inspect \
+            --format='{{json .State}}' \
+            "$CONTAINER_NAME" \
+            > diagnostics/container-state.json 2>&1 || true
+
+          docker stats --no-stream "$CONTAINER_NAME" \
+            > diagnostics/resources.txt 2>&1 || true
+
+          if command -v nvidia-smi >/dev/null 2>&1; then
+            nvidia-smi > diagnostics/gpu.txt 2>&1 || true
+          fi
+
+          for file in \
+            health.json \
+            readiness.json \
+            models.json \
+            inference-response.json
+          do
+            if [ -f "$file" ]; then
+              cp "$file" diagnostics/
+            fi
+          done
+
+          echo "========== FINAL CONTAINER LOGS =========="
+          cat diagnostics/container.log
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uniguru-yotta-runtime-diagnostics
+          path: diagnostics/
+          retention-days: 7
+
+      # ======================================================
+      # 11. CLEANUP
+      # ======================================================
+
+      - name: Cleanup test deployment
+        if: always()
+        run: |
+          docker rm -f "$CONTAINER_NAME" || true
+
+          docker volume rm \
+            "uniguru-models-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            || true
+
+          rm -f runtime.env
