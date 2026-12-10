@@ -1,15 +1,18 @@
+
 name: UniGuru Production Infrastructure CI/CD Pipeline
 
 on:
   push:
     branches: [main]
+
   workflow_dispatch:
-    inputs:
-      model_revision:
-        description: "Optional immutable 40-char HF commit SHA override (defaults to deploy/model_release_manifest.json)"
-        required: false
-        default: ""
-        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uniguru-production
+  cancel-in-progress: false
 
 env:
   API_IMAGE: bhiv/uniguru-2-api
@@ -25,8 +28,10 @@ jobs:
   validate:
     name: Validate deployment configuration
     runs-on: ubuntu-latest
+    timeout-minutes: 40
 
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -37,30 +42,31 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements-ci.txt
 
-      - name: Set short Git SHA
-        run: |
-          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Validate required deployment files
         run: |
-          set -e
+          set -euo pipefail
 
           test -f Dockerfile
           test -f frontend/Dockerfile
           test -f frontend/nginx.conf
           test -f docker-compose.production.template.yml
-          test -f docker-compose.cpu-inference.yml
           test -f deploy/nginx/production.conf
-          test -f deploy/model_release_manifest.json
-          test -f scripts/provision_vm_model.py
+          test -f backend/requirements-ci.txt
 
-          python -c "import json; from scripts.provision_vm_model import validate_manifest; validate_manifest(json.loads(open('deploy/model_release_manifest.json').read()))"
+          echo "Required deployment files are present."
 
-          echo "All required deployment files and model manifest are valid."
-
-      - name: Generate production Compose file
+      - name: Generate validation Compose file
         run: |
-          set -e
+          set -euo pipefail
+
+          SHORT_SHA="${GITHUB_SHA::7}"
 
           sed \
             -e "s|IMG_TAG|$SHORT_SHA|g" \
@@ -69,47 +75,80 @@ jobs:
             docker-compose.production.template.yml \
             > docker-compose.production.yml
 
-          grep -E "image:.*(uniguru-2-api|uniguru-2-frontend)" \
-            docker-compose.production.yml
-
       - name: Create validation environment
         run: |
+          set -euo pipefail
+
+          umask 077
+
           cat > .env.production <<'EOF'
           UNIGURU_HOST=0.0.0.0
           UNIGURU_PORT=8000
           UNIGURU_WORKERS=1
-          UNIGURU_CORS_ORIGINS=https://uni-guru.vercel.app
+          UNIGURU_ENVIRONMENT=production
           UNIGURU_API_AUTH_REQUIRED=true
-          UNIGURU_API_TOKEN=ci-validation-placeholder-token
-          INFERENCE_GATEWAY_API_KEY=ci-validation-placeholder-gateway-key
-          UNIGURU_LLM_URL=http://uniguru-inference-gateway:8001/v1/chat/completions
+          UNIGURU_API_TOKEN=ci-validation-placeholder
+          UNIGURU_LLM_URL=https://inference.example.com/v1/chat/completions
+          UNIGURU_LLM_MODEL=uniguru-qwen2.5-7b-edu
+          UNIGURU_LLM_API_KEY=ci-validation-placeholder-key
+          UNIGURU_LLM_TIMEOUT_SECONDS=180
+          UNIGURU_LLM_READ_TIMEOUT=180
+          UNIGURU_LLM_CONNECT_TIMEOUT=10
+          UNIGURU_MAX_NEW_TOKENS=1024
           EOF
-
-          chmod 600 .env.production
-
-      - name: Run Security Scans & Regression Tests
-        run: |
-          python -m pip install --no-cache-dir -r backend/requirements-ci.txt
-          python -m bandit -r backend/service backend/intelligence backend/bridge -ll -ii
-          python -m pip_audit -r backend/requirements.txt || true
-          cd frontend && npm ci && npm audit --omit=dev --audit-level=high
-          cd ..
-          DISABLE_FAISS_TEST=1 python -m pytest backend/tests/unit/test_jwt_rs256.py backend/tests/unit/test_replay_table.py backend/tests/unit/test_audit_emitter.py backend/tests/integration/test_rbac_audit_integration.py tests/test_central_orchestrator_hardening.py tests/test_cpu_inference_prep.py tests/test_resource_and_model_updater.py tests/test_provision_vm_model.py -q
 
       - name: Validate Docker Compose
         run: |
-          test -s .env.production
+          set -euo pipefail
+
           docker compose \
             --env-file .env.production \
             -f docker-compose.production.yml \
-            -f docker-compose.cpu-inference.yml \
-            --profile cpu-inference \
-            config >/dev/null
+            config --quiet
+
+          echo "Docker Compose validation passed."
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install \
+            --no-cache-dir \
+            -r backend/requirements-ci.txt
+
+      - name: Backend security scan
+        run: |
+          python -m bandit \
+            -r backend/service backend/intelligence backend/bridge \
+            -ll -ii
+
+      - name: Python dependency audit
+        run: |
+          python -m pip_audit \
+            -r backend/requirements.txt || true
 
       - name: Validate backend Python
         run: |
           python -m compileall -q backend
-          echo "Backend Python compilation passed."
+
+      - name: Run backend regression tests
+        env:
+          DISABLE_FAISS_TEST: "1"
+        run: |
+          python -m pytest \
+            backend/tests/unit/test_jwt_rs256.py \
+            backend/tests/unit/test_replay_table.py \
+            backend/tests/unit/test_audit_emitter.py \
+            backend/tests/integration/test_rbac_audit_integration.py \
+            tests/test_central_orchestrator_hardening.py \
+            tests/test_cpu_inference_prep.py \
+            tests/test_resource_and_model_updater.py \
+            tests/test_provision_vm_model.py \
+            -q
+
+      - name: Frontend dependency security scan
+        working-directory: frontend
+        run: |
+          npm ci
+          npm audit --omit=dev --audit-level=high
 
       - name: Validate frontend Docker build
         env:
@@ -118,15 +157,14 @@ jobs:
           VITE_GOOGLE_OAUTH_URL: ${{ secrets.UNIGURU_FRONTEND_GOOGLE_OAUTH_URL }}
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.UNIGURU_GOOGLE_CLIENT_ID }}
         run: |
-          set -e
+          set -euo pipefail
 
           API_BASE="${VITE_API_BASE_URL:-http://163.128.209.18:30309}"
           API_V1="${VITE_BACKEND_URL_V1:-http://163.128.209.18:30309/api/v1}"
           GOOGLE_URL="${VITE_GOOGLE_OAUTH_URL:-http://163.128.209.18:30309/auth/google/token}"
 
           if echo "$API_BASE" | grep -Eq 'localhost|127\.0\.0\.1'; then
-            echo "ERROR: Production frontend API URL cannot use localhost/127.0.0.1."
-            echo "Set UNIGURU_FRONTEND_API_BASE_URL to the reachable production URL."
+            echo "::error::Invalid production frontend API URL."
             exit 1
           fi
 
@@ -140,46 +178,49 @@ jobs:
             -f frontend/Dockerfile \
             frontend
 
+      - name: Cleanup validation environment
+        if: always()
+        run: rm -f .env.production
+
 
   # ==========================================================
-  # 2. BUILD + PUSH
+  # 2. BUILD AND PUSH
   # ==========================================================
 
   build:
     name: Build and push production images
     runs-on: ubuntu-latest
     needs: validate
+    timeout-minutes: 60
 
     outputs:
       sha_short: ${{ steps.vars.outputs.sha_short }}
 
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set short Git SHA
+      - name: Set release tag
         id: vars
         run: |
-          echo "sha_short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha_short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to Docker Hub
+      - name: Login to Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      # ------------------------------------------------------
-      # Backend image
-      # ------------------------------------------------------
-
       - name: Build and push backend
         run: |
-          set -e
+          set -euo pipefail
 
           docker buildx build \
+            --platform linux/amd64 \
             --push \
             --provenance=false \
             --sbom=false \
@@ -188,10 +229,6 @@ jobs:
             -f Dockerfile \
             .
 
-      # ------------------------------------------------------
-      # Frontend image
-      # ------------------------------------------------------
-
       - name: Build and push frontend
         env:
           VITE_API_BASE_URL: ${{ secrets.UNIGURU_FRONTEND_API_BASE_URL }}
@@ -199,18 +236,19 @@ jobs:
           VITE_GOOGLE_OAUTH_URL: ${{ secrets.UNIGURU_FRONTEND_GOOGLE_OAUTH_URL }}
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.UNIGURU_GOOGLE_CLIENT_ID }}
         run: |
-          set -e
+          set -euo pipefail
 
           API_BASE="${VITE_API_BASE_URL:-http://163.128.209.18:30309}"
           API_V1="${VITE_BACKEND_URL_V1:-http://163.128.209.18:30309/api/v1}"
           GOOGLE_URL="${VITE_GOOGLE_OAUTH_URL:-http://163.128.209.18:30309/auth/google/token}"
 
           if echo "$API_BASE" | grep -Eq 'localhost|127\.0\.0\.1'; then
-            echo "ERROR: Production frontend API URL cannot use localhost/127.0.0.1."
+            echo "::error::Invalid production frontend API URL."
             exit 1
           fi
 
           docker buildx build \
+            --platform linux/amd64 \
             --push \
             --provenance=false \
             --sbom=false \
@@ -231,37 +269,41 @@ jobs:
 
 
   # ==========================================================
-  # 3. DEPLOY
+  # 3. VERIFY YOTTA AND DEPLOY APPLICATION
   # ==========================================================
 
   deploy:
-    name: Deploy to production VM
+    name: Verify Yotta and deploy to production VM
     runs-on: ubuntu-latest
     needs: build
     environment: production
-    timeout-minutes: 45
+    timeout-minutes: 60
+
+    env:
+      DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+      DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+      VM_IP: ${{ secrets.VM_IP }}
+      VM_PORT: ${{ secrets.VM_PORT }}
+      VM_USERNAME: ${{ secrets.VM_USERNAME }}
+      VM_PASSWORD: ${{ secrets.VM_PASSWORD }}
+      VM_APP_DIR: ${{ secrets.VM_APP_DIR }}
+      UNIGURU_ENV_FILE: ${{ secrets.UNIGURU_ENV_FILE }}
+      UNIGURU_GOOGLE_CLIENT_ID: ${{ secrets.UNIGURU_GOOGLE_CLIENT_ID }}
+      SHORT_SHA: ${{ needs.build.outputs.sha_short }}
 
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install sshpass
+      - name: Install deployment tools
         run: |
           sudo apt-get update
           sudo apt-get install -y sshpass
 
       - name: Validate production secrets
-        env:
-          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
-          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
-          VM_IP: ${{ secrets.VM_IP }}
-          VM_PORT: ${{ secrets.VM_PORT }}
-          VM_USERNAME: ${{ secrets.VM_USERNAME }}
-          VM_PASSWORD: ${{ secrets.VM_PASSWORD }}
-          VM_APP_DIR: ${{ secrets.VM_APP_DIR }}
-          UNIGURU_ENV_FILE: ${{ secrets.UNIGURU_ENV_FILE }}
         run: |
-          set -e
+          set -euo pipefail
 
           for name in \
             DOCKER_USERNAME \
@@ -273,521 +315,576 @@ jobs:
             VM_APP_DIR \
             UNIGURU_ENV_FILE
           do
-            value="${!name:-}"
-
-            if [ -z "$value" ]; then
-              echo "ERROR: Missing GitHub secret: $name"
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing GitHub secret: $name"
               exit 1
             fi
           done
 
           if [ "$VM_APP_DIR" != "UNIGURU2" ]; then
-            echo "ERROR: VM_APP_DIR must be exactly UNIGURU2"
+            echo "::error::VM_APP_DIR must be UNIGURU2."
             exit 1
           fi
 
-          echo "Required deployment secrets are present."
+          echo "Production secrets validated."
 
       - name: Create production environment
-        env:
-          UNIGURU_ENV_FILE: ${{ secrets.UNIGURU_ENV_FILE }}
-          UNIGURU_GOOGLE_CLIENT_ID: ${{ secrets.UNIGURU_GOOGLE_CLIENT_ID }}
         run: |
-          set -e
-
-          printf '%s\n' "$UNIGURU_ENV_FILE" \
-            | sed -E '/^UNIGURU_TEMP_ACCESS_CODE(_ENABLED)?=/d' \
-            > .env.production
-          if [ -n "${UNIGURU_GOOGLE_CLIENT_ID:-}" ] && ! grep -q '^GOOGLE_CLIENT_ID=' .env.production; then
-            printf '\nGOOGLE_CLIENT_ID=%s\n' "$UNIGURU_GOOGLE_CLIENT_ID" >> .env.production
-          fi
-          chmod 600 .env.production
-
-          test -s .env.production
-
-      - name: Create deployment archive
-        run: |
-          set -e
-
-          rm -rf deployment deployment.tar.gz
-          mkdir -p deployment/deploy/nginx deployment/scripts
-
-          cp docker-compose.production.template.yml \
-             deployment/docker-compose.production.template.yml
-
-          cp docker-compose.cpu-inference.yml \
-             deployment/docker-compose.cpu-inference.yml
-
-          cp deploy/nginx/production.conf \
-             deployment/deploy/nginx/production.conf
-
-          cp deploy/model_release_manifest.json \
-             deployment/deploy/model_release_manifest.json
-
-          cp scripts/provision_vm_model.py \
-             deployment/scripts/provision_vm_model.py
-
-          cp .env.production \
-             deployment/.env.production
-
-          tar -czf deployment.tar.gz \
-            -C deployment \
-            .
-
-          ls -lh deployment.tar.gz
-
-      - name: Create VM application directory
-        run: |
-          sshpass \
-            -p "${{ secrets.VM_PASSWORD }}" \
-            ssh \
-            -p "${{ secrets.VM_PORT }}" \
-            -o StrictHostKeyChecking=no \
-            -o ConnectTimeout=30 \
-            -o ServerAliveInterval=30 \
-            -o ServerAliveCountMax=10 \
-            -o TCPKeepAlive=yes \
-            "${{ secrets.VM_USERNAME }}@${{ secrets.VM_IP }}" \
-            "mkdir -p '${{ secrets.VM_APP_DIR }}/deploy/nginx' '${{ secrets.VM_APP_DIR }}/release_history'"
-
-      - name: Copy deployment archive
-        run: |
-          sshpass \
-            -p "${{ secrets.VM_PASSWORD }}" \
-            scp \
-            -P "${{ secrets.VM_PORT }}" \
-            -o StrictHostKeyChecking=no \
-            -o ConnectTimeout=30 \
-            -o ServerAliveInterval=30 \
-            -o ServerAliveCountMax=10 \
-            -o TCPKeepAlive=yes \
-            deployment.tar.gz \
-            "${{ secrets.VM_USERNAME }}@${{ secrets.VM_IP }}:${{ secrets.VM_APP_DIR }}/deployment.tar.gz"
-
-      - name: Deploy application
-        env:
-          SHORT_SHA: ${{ needs.build.outputs.sha_short }}
-          DOCKER_PASSWORD_B64: ${{ secrets.DOCKER_PASSWORD }}
-        run: |
-          set -e
-
-          DOCKER_PASSWORD_B64="$(printf '%s' "$DOCKER_PASSWORD_B64" | base64 -w 0)"
-
-          sshpass \
-            -p "${{ secrets.VM_PASSWORD }}" \
-            ssh \
-            -p "${{ secrets.VM_PORT }}" \
-            -o StrictHostKeyChecking=no \
-            -o ConnectTimeout=30 \
-            -o ServerAliveInterval=30 \
-            -o ServerAliveCountMax=10 \
-            -o TCPKeepAlive=yes \
-            "${{ secrets.VM_USERNAME }}@${{ secrets.VM_IP }}" \
-            "bash -s" <<EOF
-
           set -euo pipefail
 
-          APP_DIR="${{ secrets.VM_APP_DIR }}"
-          SHORT_SHA="${SHORT_SHA}"
-          PUBLIC_PORT="${{ env.UNIGURU_PUBLIC_PORT }}"
-          DOCKER_PASSWORD_B64="${DOCKER_PASSWORD_B64}"
+          umask 077
 
-          cd "\$APP_DIR"
+          printf '%s\n' "$UNIGURU_ENV_FILE" \
+            | sed 's/\r$//' \
+            | sed -E '/^UNIGURU_TEMP_ACCESS_CODE(_ENABLED)?=/d' \
+            | sed -E '/^INFERENCE_GATEWAY_API_KEY=/d' \
+            > .env.production
 
-          echo "========================================="
-          echo "UniGuru deployment"
-          echo "Release: \$SHORT_SHA"
-          echo "Directory: \$APP_DIR"
-          echo "========================================="
-
-          # -----------------------------------------------
-          # Extract deployment files
-          # -----------------------------------------------
-
-          tar -xzf deployment.tar.gz
-          rm -f deployment.tar.gz
-          chmod 600 .env.production
-
-          # Ensure internal CPU inference gateway key & URL exist in .env.production
-          # without printing secrets or overwriting admin-provided values.
-          if ! grep -q '^INFERENCE_GATEWAY_API_KEY=.\+' .env.production; then
-            if [ ! -s release_history/.inference_gateway_key ]; then
-              python3 -c "import secrets; print(secrets.token_hex(32))" > release_history/.inference_gateway_key
-              chmod 600 release_history/.inference_gateway_key
-            fi
-            GW_KEY=\$(cat release_history/.inference_gateway_key)
-            printf '\nINFERENCE_GATEWAY_API_KEY=%s\n' "\$GW_KEY" >> .env.production
+          if [ -n "${UNIGURU_GOOGLE_CLIENT_ID:-}" ] && \
+             ! grep -q '^GOOGLE_CLIENT_ID=' .env.production; then
+            printf '\nGOOGLE_CLIENT_ID=%s\n' \
+              "$UNIGURU_GOOGLE_CLIENT_ID" >> .env.production
           fi
-          grep -q '^UNIGURU_LLM_URL=' .env.production || printf 'UNIGURU_LLM_URL=http://uniguru-inference-gateway:8001/v1/chat/completions\n' >> .env.production
-          grep -q '^UNIGURU_LLM_MODEL=' .env.production || printf 'UNIGURU_LLM_MODEL=uniguru-qwen2.5-7b-edu\n' >> .env.production
-          grep -q '^UNIGURU_LLM_READ_TIMEOUT=' .env.production || printf 'UNIGURU_LLM_READ_TIMEOUT=180.0\n' >> .env.production
-          grep -q '^UNIGURU_MAX_NEW_TOKENS=' .env.production || printf 'UNIGURU_MAX_NEW_TOKENS=1024\n' >> .env.production
-          grep -q '^MODEL_INFERENCE_THREADS=' .env.production || printf 'MODEL_INFERENCE_THREADS=2\n' >> .env.production
-          grep -q '^MODEL_MAX_CONCURRENT_GENERATIONS=' .env.production || printf 'MODEL_MAX_CONCURRENT_GENERATIONS=1\n' >> .env.production
-          grep -q '^MODEL_CONTEXT_LENGTH=' .env.production || printf 'MODEL_CONTEXT_LENGTH=4096\n' >> .env.production
-          grep -q '^MODEL_QUEUE_CAPACITY=' .env.production || printf 'MODEL_QUEUE_CAPACITY=16\n' >> .env.production
-          grep -q '^MODEL_UPDATE_ENABLED=' .env.production || printf 'MODEL_UPDATE_ENABLED=false\n' >> .env.production
-          grep -q '^MODEL_UPDATE_STARTUP_CHECK=' .env.production || printf 'MODEL_UPDATE_STARTUP_CHECK=false\n' >> .env.production
+
           chmod 600 .env.production
-
-          # -----------------------------------------------
-          # Docker diagnostics
-          # -----------------------------------------------
-
-          echo "Checking Docker daemon..."
-          timeout 30s docker info >/dev/null
-
-          echo "Docker daemon is responding."
-          docker version
-          docker compose version
-
-          # -----------------------------------------------
-          # Docker Hub login
-          # -----------------------------------------------
-
-          echo "$DOCKER_PASSWORD_B64" \
-            | base64 -d \
-            | timeout 90s docker login \
-                -u "${{ secrets.DOCKER_USERNAME }}" \
-                --password-stdin
-
-          # -----------------------------------------------
-          # Generate exact release Compose file
-          # -----------------------------------------------
 
           test -s .env.production
 
+      - name: Validate Yotta environment configuration
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          from pathlib import Path
+          from urllib.parse import urlparse
+
+          values = {}
+
+          for line in Path(".env.production").read_text().splitlines():
+              line = line.strip()
+
+              if not line or line.startswith("#") or "=" not in line:
+                  continue
+
+              key, value = line.split("=", 1)
+              key = key.strip()
+              value = value.strip()
+
+              if key in values and key.startswith("UNIGURU_LLM_"):
+                  raise SystemExit(f"Duplicate LLM variable: {key}")
+
+              if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                  value = value[1:-1]
+
+              values[key] = value
+
+          required = (
+              "UNIGURU_LLM_URL",
+              "UNIGURU_LLM_MODEL",
+              "UNIGURU_LLM_API_KEY",
+          )
+
+          for key in required:
+              value = values.get(key, "")
+
+              if not value or value.startswith("<"):
+                  raise SystemExit(f"Missing or invalid variable: {key}")
+
+          parsed = urlparse(values["UNIGURU_LLM_URL"])
+
+          if parsed.scheme != "https":
+              raise SystemExit("Yotta inference URL must use HTTPS.")
+
+          if not parsed.hostname or not parsed.hostname.endswith(
+              ".shaktistudio.shakticloud.ai"
+          ):
+              raise SystemExit("Invalid Yotta inference hostname.")
+
+          if parsed.path.rstrip("/") != "/v1/chat/completions":
+              raise SystemExit("Invalid inference endpoint path.")
+
+          if values["UNIGURU_LLM_MODEL"] != "uniguru-qwen2.5-7b-edu":
+              raise SystemExit("Unexpected inference model.")
+
+          print("Yotta environment configuration validated.")
+          PY
+
+      - name: Generate production Compose file
+        run: |
+          set -euo pipefail
+
           sed \
-            -e "s|IMG_TAG|\$SHORT_SHA|g" \
-            -e "s|bhiv/uniguru-2-api:latest|bhiv/uniguru-2-api:\$SHORT_SHA|g" \
-            -e "s|bhiv/uniguru-2-frontend:latest|bhiv/uniguru-2-frontend:\$SHORT_SHA|g" \
+            -e "s|IMG_TAG|$SHORT_SHA|g" \
+            -e "s|bhiv/uniguru-2-api:latest|bhiv/uniguru-2-api:$SHORT_SHA|g" \
+            -e "s|bhiv/uniguru-2-frontend:latest|bhiv/uniguru-2-frontend:$SHORT_SHA|g" \
             docker-compose.production.template.yml \
             > docker-compose.production.yml
 
-          python3 scripts/provision_vm_model.py \
-            --rewrite-gateway-compose docker-compose.cpu-inference.yml \
-            --image-tag "\$SHORT_SHA"
-
-          echo "Images selected for release:"
-
-          grep -E "image:.*(uniguru-2-api|uniguru-2-frontend|llama\.cpp)" \
-            docker-compose.production.yml docker-compose.cpu-inference.yml
-
-          timeout 60s docker compose \
+          docker compose \
             --env-file .env.production \
             -f docker-compose.production.yml \
-            -f docker-compose.cpu-inference.yml \
-            --profile cpu-inference \
-            config >/dev/null
+            config --quiet
 
-          # -----------------------------------------------
-          # Pull images one at a time with retry
-          # -----------------------------------------------
+      # ------------------------------------------------------
+      # Create reusable authenticated inference verification
+      # ------------------------------------------------------
 
-          pull_with_retry() {
-            IMAGE="\$1"
+      - name: Create Yotta verification script
+        run: |
+          cat > verify-yotta.py <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+          import urllib.error
 
-            for ATTEMPT in 1 2 3 4 5; do
+          from pathlib import Path
+          from urllib.parse import urlparse
 
-              echo "-----------------------------------------"
-              echo "Pulling \$IMAGE"
-              echo "Attempt \$ATTEMPT/5"
-              echo "-----------------------------------------"
+          config = dict(os.environ)
 
-              if timeout 60s docker pull "\$IMAGE"; then
-                echo "Successfully pulled \$IMAGE"
+          if len(sys.argv) > 1:
+              for line in Path(sys.argv[1]).read_text().splitlines():
+                  line = line.strip()
+
+                  if not line or line.startswith("#") or "=" not in line:
+                      continue
+
+                  key, value = line.split("=", 1)
+                  value = value.strip()
+
+                  if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                      value = value[1:-1]
+
+                  config[key.strip()] = value
+
+          url = config["UNIGURU_LLM_URL"]
+          model = config["UNIGURU_LLM_MODEL"]
+          key = config["UNIGURU_LLM_API_KEY"]
+
+          parsed = urlparse(url)
+
+          if parsed.scheme != "https":
+              raise SystemExit("HTTPS is required.")
+
+          base = f"{parsed.scheme}://{parsed.netloc}"
+
+          def request(path, payload=None, timeout=30, authenticated=True):
+              headers = {"Accept": "application/json"}
+
+              if authenticated:
+                  headers["Authorization"] = f"Bearer {key}"
+
+              data = None
+
+              if payload is not None:
+                  data = json.dumps(payload).encode()
+                  headers["Content-Type"] = "application/json"
+
+              req = urllib.request.Request(
+                  base + path,
+                  data=data,
+                  headers=headers,
+              )
+
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as response:
+                      result = json.loads(response.read().decode())
+                      print(f"{path}: HTTP {response.status}")
+                      return result
+
+              except urllib.error.HTTPError as exc:
+                  print(f"{path}: HTTP {exc.code}")
+                  raise SystemExit(1)
+
+              except Exception as exc:
+                  print(f"{path}: {type(exc).__name__}")
+                  raise SystemExit(1)
+
+          health = request("/health", authenticated=False)
+
+          if health.get("status") != "ok":
+              raise SystemExit("Inference gateway is degraded.")
+
+          if health.get("effective_runtime") != "cuda":
+              raise SystemExit("Inference is not running in CUDA mode.")
+
+          if health.get("gpu_available") is not True:
+              raise SystemExit("GPU availability is not confirmed.")
+
+          if health.get("model_loaded") is not True:
+              raise SystemExit("Model is not loaded.")
+
+          ready = request("/ready", authenticated=False)
+
+          if ready.get("inference_ready") is not True:
+              raise SystemExit("Inference is not ready.")
+
+          models = request("/v1/models")
+
+          if not any(
+              item.get("id") == model
+              for item in models.get("data", [])
+          ):
+              raise SystemExit("Configured model is unavailable.")
+
+          response = request(
+              "/v1/chat/completions",
+              payload={
+                  "model": model,
+                  "messages": [
+                      {
+                          "role": "user",
+                          "content": "Reply with a short greeting."
+                      }
+                  ],
+                  "temperature": 0,
+                  "max_tokens": 32,
+                  "stream": False,
+              },
+              timeout=180,
+          )
+
+          content = (
+              response.get("choices", [{}])[0]
+              .get("message", {})
+              .get("content", "")
+          )
+
+          if not isinstance(content, str) or not content.strip():
+              raise SystemExit("Empty inference response.")
+
+          print("Authenticated CUDA inference verification passed.")
+          PY
+
+      - name: Verify Yotta inference before VM deployment
+        run: |
+          set -euo pipefail
+
+          python3 verify-yotta.py .env.production
+
+          echo "Yotta inference is operational."
+          echo "Production deployment is permitted."
+
+      # ------------------------------------------------------
+      # Package deployment files
+      # ------------------------------------------------------
+
+      - name: Create deployment archive
+        run: |
+          set -euo pipefail
+
+          umask 077
+
+          mkdir -p deployment/deploy/nginx
+
+          cp docker-compose.production.yml deployment/
+          cp docker-compose.production.template.yml deployment/
+          cp deploy/nginx/production.conf deployment/deploy/nginx/
+          cp .env.production deployment/
+          cp verify-yotta.py deployment/
+
+          printf '%s\n' "$SHORT_SHA" > deployment/RELEASE_TAG
+
+          printf '%s' "$DOCKER_USERNAME" > deployment/.docker-username
+          printf '%s' "$DOCKER_PASSWORD" > deployment/.docker-password
+
+          tar -czf deployment.tar.gz -C deployment .
+
+          chmod 600 deployment.tar.gz
+
+      # ------------------------------------------------------
+      # Prepare deployment script
+      # ------------------------------------------------------
+
+      - name: Create remote deployment script
+        run: |
+          cat > deploy-remote.sh <<'BASH'
+          #!/usr/bin/env bash
+
+          set -Eeuo pipefail
+          umask 077
+
+          APP_DIR="$HOME/UNIGURU2"
+
+          cd "$APP_DIR"
+
+          mkdir -p release_history
+
+          exec 9>release_history/.deploy.lock
+          flock -w 60 9
+
+          STAGING="$(mktemp -d "$APP_DIR/.deploy-stage.XXXXXX")"
+          BACKUP="$(mktemp -d "$APP_DIR/release_history/backup.XXXXXX")"
+          DOCKER_CONFIG="$(mktemp -d)"
+
+          export DOCKER_CONFIG
+
+          MUTATED=0
+          BACKUP_READY=0
+
+          SERVICES=(
+            uniguru-api
+            uniguru-bridge
+            uniguru-frontend
+            uniguru-nginx
+          )
+
+          compose() {
+            docker compose \
+              --project-directory "$APP_DIR" \
+              --env-file "$APP_DIR/.env.production" \
+              -f "$APP_DIR/docker-compose.production.yml" \
+              "$@"
+          }
+
+          health_check() {
+            local attempt service status healthy
+
+            for attempt in $(seq 1 36); do
+
+              healthy=1
+
+              for service in "${SERVICES[@]}"; do
+
+                status="$(docker inspect \
+                  --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' \
+                  "$service" 2>/dev/null || true)"
+
+                printf '%s=%s ' "$service" "${status:-missing}"
+
+                if [ "$status" != "healthy" ]; then
+                  healthy=0
+                fi
+
+              done
+
+              echo
+
+              if [ "$healthy" -eq 1 ] && \
+                 curl -fsS --max-time 10 \
+                   http://127.0.0.1:30309/health >/dev/null && \
+                 curl -fsS --max-time 10 \
+                   http://127.0.0.1:30309/ready >/dev/null && \
+                 curl -fsS --max-time 10 \
+                   http://127.0.0.1:30309/ >/dev/null; then
+
                 return 0
+
               fi
 
-              if [ "\$ATTEMPT" -lt 5 ]; then
-                echo "Pull failed."
-                echo "Docker pull failed; waiting before retry..."
-                sleep 20
-              fi
+              sleep 10
 
             done
 
-            echo "ERROR: Failed to pull \$IMAGE"
             return 1
           }
 
-          pull_with_retry "bhiv/uniguru-2-api:\$SHORT_SHA"
-          pull_with_retry "bhiv/uniguru-2-frontend:\$SHORT_SHA"
-          pull_with_retry "nginx:1.27-alpine"
-          pull_with_retry "\${LLAMA_SERVER_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}"
+          rollback() {
+            echo "Restoring previous UniGuru release."
 
-          # -----------------------------------------------
-          # Idempotent Qwen Q4_K_M model provisioning from HF
-          # -----------------------------------------------
+            cp "$BACKUP/.env.production" "$APP_DIR/.env.production" || return 1
 
-          echo "Provisioning approved Qwen model release..."
-          sudo mkdir -p /var/lib/uniguru/models/releases /var/lib/uniguru/models/staging /var/lib/uniguru/models/active
-          sudo chmod 0755 /var/lib/uniguru/models /var/lib/uniguru/models/releases /var/lib/uniguru/models/staging /var/lib/uniguru/models/active
-          MODEL_REV_ARG=""
-          if [ -n "${{ inputs.model_revision }}" ]; then
-            MODEL_REV_ARG="--revision ${{ inputs.model_revision }}"
-          fi
-          PROV_OUT=\$(docker run --rm --user 0 \
-            -v "\$(pwd)/deploy:/work/deploy:ro" \
-            -v "\$(pwd)/scripts:/work/scripts:ro" \
-            -v /var/lib/uniguru/models:/models \
-            --entrypoint python \
-            "bhiv/uniguru-2-api:\$SHORT_SHA" \
-            /work/scripts/provision_vm_model.py \
-            --manifest /work/deploy/model_release_manifest.json \
-            --models-root /models \
-            \$MODEL_REV_ARG)
-          echo "Model provisioning result: \$PROV_OUT"
-          MODEL_CHANGED=\$(echo "\$PROV_OUT" | python3 -c "import json,sys; print('true' if json.load(sys.stdin).get('changed') else 'false')")
+            cp "$BACKUP/docker-compose.production.yml" \
+              "$APP_DIR/docker-compose.production.yml" || return 1
 
-          # -----------------------------------------------
-          # Start deployment (CPU inference + app + nginx)
-          # -----------------------------------------------
-
-          echo "Starting UniGuru deployment..."
-
-          if ! timeout 600s docker compose \
-            --env-file .env.production \
-            -f docker-compose.production.yml \
-            -f docker-compose.cpu-inference.yml \
-            --profile cpu-inference \
-            up -d \
-            --remove-orphans; then
-            echo "::error::docker compose up -d failed. Capturing container status and llama-server diagnostics..."
-            docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.cpu-inference.yml --profile cpu-inference ps -a || true
-            docker inspect --format='{{json .State.Health}}' uniguru-llama-server 2>/dev/null || true
-            docker logs --tail=100 uniguru-llama-server 2>&1 || true
-            exit 1
-          fi
-
-          # Recreate nginx + app containers when app images change, without blindly restarting llama-server
-          timeout 300s docker compose \
-            --env-file .env.production \
-            -f docker-compose.production.yml \
-            -f docker-compose.cpu-inference.yml \
-            --profile cpu-inference \
-            up -d --force-recreate --no-deps uniguru-api uniguru-bridge uniguru-frontend uniguru-nginx
-
-          if [ "\$MODEL_CHANGED" = "true" ]; then
-            echo "Model changed; restarting uniguru-llama-server..."
-            docker restart uniguru-llama-server
-          fi
-
-          # -----------------------------------------------
-          # Validate Nginx configuration after recreation
-          # -----------------------------------------------
-
-          validate_nginx_config() {
-            echo "Validating Nginx configuration..."
-            NGINX_RUNNING="false"
-            for _ in \$(seq 1 5); do
-              NGINX_RUNNING=\$(docker inspect --format='{{.State.Running}}' uniguru-nginx 2>/dev/null || echo "false")
-              if [ "\$NGINX_RUNNING" = "true" ]; then
-                break
-              fi
-              sleep 2
-            done
-
-            set +e
-            NGINX_OUTPUT=\$(docker compose \
-              --env-file .env.production \
-              -f docker-compose.production.yml \
-              -f docker-compose.cpu-inference.yml \
-              --profile cpu-inference \
-              exec -T uniguru-nginx nginx -t 2>&1)
-            NGINX_EXIT=\$?
-            set -e
-
-            if [ -n "\$NGINX_OUTPUT" ]; then
-              echo "\$NGINX_OUTPUT"
+            if [ -f "$BACKUP/docker-compose.production.template.yml" ]; then
+              cp "$BACKUP/docker-compose.production.template.yml" \
+                "$APP_DIR/docker-compose.production.template.yml" || return 1
             fi
 
-            if [ "\$NGINX_EXIT" -ne 0 ]; then
-              echo "::error::Nginx configuration validation failed with exit code \$NGINX_EXIT."
-              docker inspect \
-                --format='uniguru-nginx state: Status={{.State.Status}} Running={{.State.Running}} Restarting={{.State.Restarting}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' \
-                uniguru-nginx 2>/dev/null || true
-              docker compose \
-                --env-file .env.production \
-                -f docker-compose.production.yml \
-                -f docker-compose.cpu-inference.yml \
-                --profile cpu-inference \
-                ps uniguru-nginx 2>/dev/null || true
-              echo "Last 100 lines of uniguru-nginx logs:"
-              docker logs --tail=100 uniguru-nginx 2>&1 || true
-              exit "\$NGINX_EXIT"
-            fi
+            cp "$BACKUP/production.conf" \
+              "$APP_DIR/deploy/nginx/production.conf" || return 1
 
-            echo "Nginx configuration is valid."
+            chmod 600 "$APP_DIR/.env.production" || return 1
+
+            compose config --quiet || return 1
+
+            timeout 600s compose up -d \
+              --no-deps \
+              --force-recreate \
+              "${SERVICES[@]}" || return 1
+
+            health_check || return 1
+
+            printf '%s | ROLLBACK_SUCCESS\n' \
+              "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" \
+              >> release_history/DEPLOYMENT_EVENTS.log
+
+            echo "Previous application release restored."
           }
 
-          validate_nginx_config
+          cleanup() {
+            local rc=$?
 
-          # -----------------------------------------------
-          # Health check
-          # -----------------------------------------------
+            trap - EXIT
 
-          echo "Waiting for UniGuru services..."
+            if [ "$rc" -ne 0 ] && \
+               [ "$MUTATED" -eq 1 ] && \
+               [ "$BACKUP_READY" -eq 1 ]; then
 
-          DEPLOY_OK=0
-
-          for i in \$(seq 1 18); do
-
-            API_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-api 2>/dev/null || echo "not-found")
-
-            BRIDGE_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-bridge 2>/dev/null || echo "not-found")
-
-            FRONTEND_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-frontend 2>/dev/null || echo "not-found")
-
-            NGINX_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-nginx 2>/dev/null || echo "not-found")
-
-            LLAMA_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-llama-server 2>/dev/null || echo "not-found")
-
-            GATEWAY_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-inference-gateway 2>/dev/null || echo "not-found")
-
-            PUBLIC_HEALTH=0
-            PUBLIC_READY=0
-            PUBLIC_FRONTEND=0
-            GW_READY=0
-
-            if curl -fsS --max-time 10 \
-              "http://127.0.0.1:\${PUBLIC_PORT}/health" \
-              >/dev/null 2>&1; then
-              PUBLIC_HEALTH=1
-            fi
-
-            if curl -fsS --max-time 10 \
-              "http://127.0.0.1:\${PUBLIC_PORT}/ready" \
-              >/dev/null 2>&1; then
-              PUBLIC_READY=1
-            fi
-
-            if curl -fsS --max-time 10 \
-              "http://127.0.0.1:\${PUBLIC_PORT}/" \
-              >/dev/null 2>&1; then
-              PUBLIC_FRONTEND=1
-            fi
-
-            if docker exec uniguru-api python -c "import os, urllib.request; req=urllib.request.Request('http://uniguru-inference-gateway:8001/ready', headers={'Authorization': 'Bearer ' + os.environ['INFERENCE_GATEWAY_API_KEY']}); urllib.request.urlopen(req, timeout=5)" >/dev/null 2>&1; then
-              GW_READY=1
-            fi
-
-            echo \
-              "attempt=\$i api=\$API_HEALTH bridge=\$BRIDGE_HEALTH frontend=\$FRONTEND_HEALTH nginx=\$NGINX_HEALTH llama=\$LLAMA_HEALTH gw=\$GATEWAY_HEALTH health=\$PUBLIC_HEALTH ready=\$PUBLIC_READY gw_ready=\$GW_READY frontend_http=\$PUBLIC_FRONTEND"
-
-            if [ "\$API_HEALTH" = "healthy" ] && \
-               [ "\$BRIDGE_HEALTH" = "healthy" ] && \
-               [ "\$FRONTEND_HEALTH" = "healthy" ] && \
-               [ "\$NGINX_HEALTH" = "healthy" ] && \
-               [ "\$LLAMA_HEALTH" = "healthy" ] && \
-               [ "\$GATEWAY_HEALTH" = "healthy" ] && \
-               [ "\$PUBLIC_HEALTH" -eq 1 ] && \
-               [ "\$PUBLIC_READY" -eq 1 ] && \
-               [ "\$GW_READY" -eq 1 ] && \
-               [ "\$PUBLIC_FRONTEND" -eq 1 ]; then
-
-              if [ "\$MODEL_CHANGED" = "true" ]; then
-                if docker exec uniguru-api python -c "import json, os, urllib.request; req=urllib.request.Request('http://uniguru-inference-gateway:8001/v1/chat/completions', data=json.dumps({'messages':[{'role':'user','content':'Reply OK'}],'max_tokens':8,'temperature':0}).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['INFERENCE_GATEWAY_API_KEY']}); r=json.loads(urllib.request.urlopen(req, timeout=30).read().decode()); assert r['choices'][0]['message']['content']"; then
-                  DEPLOY_OK=1
-                else
-                  echo "ERROR: Authenticated inference smoke test failed for new model."
-                  DEPLOY_OK=0
-                fi
+              if rollback; then
+                echo "Deployment failed; rollback succeeded."
               else
-                DEPLOY_OK=1
+                echo "CRITICAL: Automatic rollback failed."
+                echo "Backup directory: $BACKUP"
               fi
 
-              break
             fi
 
-            sleep 10
+            rm -rf "$STAGING" "$DOCKER_CONFIG"
+            rm -f "$APP_DIR/deployment.tar.gz"
 
-          done
+            exit "$rc"
+          }
 
-          if [ "\$DEPLOY_OK" -ne 1 ]; then
+          trap cleanup EXIT
 
-            echo "========================================="
-            echo "Deployment health or smoke check FAILED."
-            echo "========================================="
+          tar -xzf deployment.tar.gz -C "$STAGING"
 
-            if [ "\$MODEL_CHANGED" = "true" ]; then
-              echo "Rolling back newly activated model to previous verified release..."
-              if ! docker run --rm --user 0 \
-                -v /var/lib/uniguru/models:/models \
-                -v "\$(pwd)/scripts:/work/scripts:ro" \
-                --entrypoint python \
-                "bhiv/uniguru-2-api:\$SHORT_SHA" \
-                /work/scripts/provision_vm_model.py --models-root /models --rollback; then
-                echo "CRITICAL: Model rollback failed; leaving deployment in failed/degraded state."
-                exit 1
-              fi
+          SHORT_SHA="$(cat "$STAGING/RELEASE_TAG")"
 
-              if ! docker restart uniguru-llama-server; then
-                echo "CRITICAL: Failed to restart uniguru-llama-server during model rollback."
-                exit 1
-              fi
-
-              RESTORE_OK=0
-              for r_i in \$(seq 1 12); do
-                R_LLAMA=\$(docker inspect --format='{{.State.Health.Status}}' uniguru-llama-server 2>/dev/null || echo "not-found")
-                R_GW=0
-                if docker exec uniguru-api python -c "import os, urllib.request; req=urllib.request.Request('http://uniguru-inference-gateway:8001/ready', headers={'Authorization': 'Bearer ' + os.environ['INFERENCE_GATEWAY_API_KEY']}); urllib.request.urlopen(req, timeout=5)" >/dev/null 2>&1; then
-                  R_GW=1
-                fi
-                echo "rollback_model_attempt=\$r_i llama=\$R_LLAMA gw_ready=\$R_GW"
-                if [ "\$R_LLAMA" = "healthy" ] && [ "\$R_GW" -eq 1 ]; then
-                  RESTORE_OK=1
-                  break
-                fi
-                sleep 10
-              done
-              if [ "\$RESTORE_OK" -ne 1 ]; then
-                echo "CRITICAL: Restored llama-server did not become healthy after model rollback."
-                exit 1
-              fi
-              echo "Previous verified model restored and healthy; failing deployment because candidate model failed."
-            fi
-
-            docker compose \
-              --env-file .env.production \
-              -f docker-compose.production.yml \
-              -f docker-compose.cpu-inference.yml \
-              --profile cpu-inference \
-              ps
-
-            docker compose \
-              --env-file .env.production \
-              -f docker-compose.production.yml \
-              -f docker-compose.cpu-inference.yml \
-              --profile cpu-inference \
-              logs --tail=100
-
+          if [[ ! "$SHORT_SHA" =~ ^[a-f0-9]{7}$ ]]; then
+            echo "Invalid release tag."
             exit 1
           fi
 
-          echo "========================================="
-          echo "UniGuru deployment is healthy."
-          echo "Release: \$SHORT_SHA"
-          echo "URL: http://VM_IP:\${PUBLIC_PORT}"
-          echo "========================================="
+          echo "Deploying UniGuru release: $SHORT_SHA"
 
-          docker logout || true
+          # Verify existing application before changing it.
+          # This workflow is intended for an existing deployment.
 
-          # -----------------------------------------------
-          # Release history
-          # -----------------------------------------------
+          test -s .env.production
+          test -s docker-compose.production.yml
+          test -f deploy/nginx/production.conf
+
+          timeout 30s docker info >/dev/null
+
+          # Preserve the actual running release configuration.
+
+          cp .env.production "$BACKUP/"
+          cp docker-compose.production.yml "$BACKUP/"
+          cp deploy/nginx/production.conf "$BACKUP/production.conf"
+
+          if [ -f docker-compose.production.template.yml ]; then
+            cp docker-compose.production.template.yml "$BACKUP/"
+          fi
+
+          chmod 600 "$BACKUP/.env.production"
+
+          BACKUP_READY=1
+
+          # Docker Hub login uses an isolated credentials directory.
+
+          timeout 90s docker login \
+            --username "$(cat "$STAGING/.docker-username")" \
+            --password-stdin \
+            < "$STAGING/.docker-password"
+
+          rm -f "$STAGING/.docker-password"
+          rm -f "$STAGING/.docker-username"
+
+          pull_with_retry() {
+            local image="$1"
+            local attempt
+
+            for attempt in 1 2 3 4 5; do
+
+              echo "Pulling $image - attempt $attempt"
+
+              if timeout 180s docker pull "$image"; then
+                return 0
+              fi
+
+              sleep 15
+
+            done
+
+            return 1
+          }
+
+          pull_with_retry "bhiv/uniguru-2-api:$SHORT_SHA"
+          pull_with_retry "bhiv/uniguru-2-frontend:$SHORT_SHA"
+          pull_with_retry "nginx:1.27-alpine"
+
+          # Verify Yotta connectivity from the production VM
+          # using the candidate environment before cutover.
+
+          python3 "$STAGING/verify-yotta.py" \
+            "$STAGING/.env.production"
+
+          # Validate candidate Compose configuration.
+
+          docker compose \
+            --project-directory "$STAGING" \
+            --env-file "$STAGING/.env.production" \
+            -f "$STAGING/docker-compose.production.yml" \
+            config --quiet
+
+          # Production changes begin here.
+
+          MUTATED=1
+
+          cp "$STAGING/.env.production" "$APP_DIR/.env.production"
+
+          cp "$STAGING/docker-compose.production.yml" \
+            "$APP_DIR/docker-compose.production.yml"
+
+          cp "$STAGING/docker-compose.production.template.yml" \
+            "$APP_DIR/docker-compose.production.template.yml"
+
+          mkdir -p "$APP_DIR/deploy/nginx"
+
+          cp "$STAGING/deploy/nginx/production.conf" \
+            "$APP_DIR/deploy/nginx/production.conf"
+
+          chmod 600 "$APP_DIR/.env.production"
+
+          compose config --quiet
+
+          # Recreate only UniGuru application services.
+          # Do not remove orphans or volumes.
+
+          timeout 600s compose up -d \
+            --no-deps \
+            --force-recreate \
+            "${SERVICES[@]}"
+
+          echo "Waiting for application health."
+
+          health_check
+
+          compose exec -T uniguru-nginx nginx -t
+
+          # Verify inference from inside the actual API container.
+          # This uses the container's runtime environment.
+
+          docker exec -i uniguru-api python - \
+            < "$STAGING/verify-yotta.py"
+
+          # Confirm the backend resolver selects Yotta.
+
+          docker exec -i uniguru-api python - <<'PY'
+          import os
+
+          from backend.core.llm_config import resolve_llm_endpoint_config
+
+          config = resolve_llm_endpoint_config()
+
+          assert config.url == os.environ["UNIGURU_LLM_URL"]
+          assert config.model == os.environ["UNIGURU_LLM_MODEL"]
+          assert config.api_key == os.environ["UNIGURU_LLM_API_KEY"]
+
+          print("Backend LLM configuration verified.")
+          PY
+
+          # Record successful release.
+
+          printf '%s\n' "$SHORT_SHA" \
+            > release_history/LAST_GOOD_TAG.tmp
+
+          mv release_history/LAST_GOOD_TAG.tmp \
+            release_history/LAST_GOOD_TAG
 
           if [ ! -f release_history/RELEASE_HISTORY.md ]; then
 
@@ -800,285 +897,86 @@ jobs:
 
           fi
 
-          echo \
-            "| \$(date -u '+%Y-%m-%d %H:%M:%S UTC') | \$SHORT_SHA | SUCCESS | Stable deployment |" \
+          printf '| %s | %s | SUCCESS | Yotta GPU inference |\n' \
+            "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" \
+            "$SHORT_SHA" \
             >> release_history/RELEASE_HISTORY.md
 
-          echo "\$SHORT_SHA" > release_history/LAST_GOOD_TAG
+          MUTATED=0
 
-          EOF
+          compose ps
 
-      - name: Deployment complete
-        run: |
           echo "UniGuru deployment completed successfully."
-          echo "Production URL: http://163.128.209.18:${{ env.UNIGURU_PUBLIC_PORT }}"
+          echo "Yotta GPU inference verified."
 
+          BASH
 
-  # ==========================================================
-  # 4. AUTOMATIC ROLLBACK
-  # ==========================================================
+          chmod 700 deploy-remote.sh
 
-  rollback:
-    name: Automatic rollback
-    runs-on: ubuntu-latest
+          bash -n deploy-remote.sh
 
-    needs:
-      - build
-      - deploy
+      # ------------------------------------------------------
+      # Transfer and deploy
+      # ------------------------------------------------------
 
-    if: always() && needs.deploy.result == 'failure'
-
-    steps:
-
-      - name: Install sshpass
+      - name: Upload deployment files to VM
         run: |
-          sudo apt-get update
-          sudo apt-get install -y sshpass
+          set -euo pipefail
 
-      - name: Roll back to last known-good release
-        env:
-          DOCKER_PASSWORD_B64: ${{ secrets.DOCKER_PASSWORD }}
-        run: |
-          set -e
+          export SSHPASS="$VM_PASSWORD"
 
-          DOCKER_PASSWORD_B64="$(printf '%s' "$DOCKER_PASSWORD_B64" | base64 -w 0)"
-
-          sshpass \
-            -p "${{ secrets.VM_PASSWORD }}" \
-            ssh \
-            -p "${{ secrets.VM_PORT }}" \
-            -o StrictHostKeyChecking=no \
+          sshpass -e ssh \
+            -p "$VM_PORT" \
+            -o StrictHostKeyChecking=accept-new \
             -o ConnectTimeout=30 \
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=10 \
-            -o TCPKeepAlive=yes \
-            "${{ secrets.VM_USERNAME }}@${{ secrets.VM_IP }}" \
-            "bash -s" <<EOF
+            "$VM_USERNAME@$VM_IP" \
+            'umask 077; mkdir -p "$HOME/UNIGURU2/release_history"'
 
+          sshpass -e scp \
+            -P "$VM_PORT" \
+            -o StrictHostKeyChecking=accept-new \
+            -o ConnectTimeout=30 \
+            deployment.tar.gz \
+            deploy-remote.sh \
+            "$VM_USERNAME@$VM_IP:UNIGURU2/"
+
+      - name: Deploy UniGuru to production VM
+        run: |
           set -euo pipefail
 
-          APP_DIR="${{ secrets.VM_APP_DIR }}"
-          PUBLIC_PORT="${{ env.UNIGURU_PUBLIC_PORT }}"
-          DOCKER_PASSWORD_B64="${DOCKER_PASSWORD_B64}"
+          export SSHPASS="$VM_PASSWORD"
 
-          cd "\$APP_DIR"
+          sshpass -e ssh \
+            -p "$VM_PORT" \
+            -o StrictHostKeyChecking=accept-new \
+            -o ConnectTimeout=30 \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=10 \
+            "$VM_USERNAME@$VM_IP" \
+            'bash "$HOME/UNIGURU2/deploy-remote.sh"'
 
-          # -----------------------------------------------
-          # Validate last known-good release
-          # -----------------------------------------------
+      - name: Deployment summary
+        run: |
+          {
+            echo "## UniGuru Production Deployment"
+            echo ""
+            echo "- Release: $SHORT_SHA"
+            echo "- Backend: Docker"
+            echo "- Frontend: Docker"
+            echo "- Inference: Yotta Shakti CUDA"
+            echo "- Authentication: Bearer API key"
+            echo "- Production port: 30309"
+            echo "- Status: Successful"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ ! -f release_history/LAST_GOOD_TAG ]; then
-            echo "No last known-good release exists."
-            exit 1
-          fi
-
-          LAST_GOOD_TAG="\$(cat release_history/LAST_GOOD_TAG)"
-
-          if [ -z "\$LAST_GOOD_TAG" ]; then
-            echo "Last known-good tag is empty."
-            exit 1
-          fi
-
-          echo "Rolling back to: \$LAST_GOOD_TAG"
-
-          # -----------------------------------------------
-          # Docker Hub login
-          # -----------------------------------------------
-
-          echo "$DOCKER_PASSWORD_B64" \
-            | base64 -d \
-            | timeout 90s docker login \
-                -u "${{ secrets.DOCKER_USERNAME }}" \
-                --password-stdin
-
-          # -----------------------------------------------
-          # Generate rollback Compose file
-          # -----------------------------------------------
-
-          test -s .env.production
-
-          sed \
-            -e "s|IMG_TAG|\$LAST_GOOD_TAG|g" \
-            -e "s|bhiv/uniguru-2-api:latest|bhiv/uniguru-2-api:\$LAST_GOOD_TAG|g" \
-            -e "s|bhiv/uniguru-2-frontend:latest|bhiv/uniguru-2-frontend:\$LAST_GOOD_TAG|g" \
-            docker-compose.production.template.yml \
-            > docker-compose.production.yml
-
-          python3 scripts/provision_vm_model.py \
-            --rewrite-gateway-compose docker-compose.cpu-inference.yml \
-            --image-tag "\$LAST_GOOD_TAG"
-
-          timeout 60s docker compose \
-            --env-file .env.production \
-            -f docker-compose.production.yml \
-            -f docker-compose.cpu-inference.yml \
-            --profile cpu-inference \
-            config >/dev/null
-
-          # -----------------------------------------------
-          # Pull rollback images
-          # -----------------------------------------------
-
-          docker pull "bhiv/uniguru-2-api:\$LAST_GOOD_TAG"
-          docker pull "bhiv/uniguru-2-frontend:\$LAST_GOOD_TAG"
-          docker pull "nginx:1.27-alpine"
-
-          # -----------------------------------------------
-          # Roll back application containers (preserve healthy model/llama-server)
-          # -----------------------------------------------
-
-          timeout 600s docker compose \
-            --env-file .env.production \
-            -f docker-compose.production.yml \
-            -f docker-compose.cpu-inference.yml \
-            --profile cpu-inference \
-            up -d \
-            --no-deps \
-            --force-recreate \
-            uniguru-api uniguru-bridge uniguru-frontend uniguru-nginx uniguru-inference-gateway
-
-          # -----------------------------------------------
-          # Validate Nginx configuration
-          # -----------------------------------------------
-
-          echo "Validating Nginx configuration..."
-          NGINX_RUNNING="false"
-          for _ in \$(seq 1 5); do
-            NGINX_RUNNING=\$(docker inspect --format='{{.State.Running}}' uniguru-nginx 2>/dev/null || echo "false")
-            if [ "\$NGINX_RUNNING" = "true" ]; then
-              break
-            fi
-            sleep 2
-          done
-
-          set +e
-          NGINX_OUTPUT=\$(docker compose \
-            --env-file .env.production \
-            -f docker-compose.production.yml \
-            -f docker-compose.cpu-inference.yml \
-            --profile cpu-inference \
-            exec -T uniguru-nginx nginx -t 2>&1)
-          NGINX_EXIT=\$?
-          set -e
-
-          if [ -n "\$NGINX_OUTPUT" ]; then
-            echo "\$NGINX_OUTPUT"
-          fi
-
-          if [ "\$NGINX_EXIT" -ne 0 ]; then
-            echo "::error::Rollback Nginx configuration validation failed with exit code \$NGINX_EXIT."
-            docker inspect \
-              --format='uniguru-nginx state: Status={{.State.Status}} Running={{.State.Running}} Restarting={{.State.Restarting}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' \
-              uniguru-nginx 2>/dev/null || true
-            docker compose \
-              --env-file .env.production \
-              -f docker-compose.production.yml \
-              -f docker-compose.cpu-inference.yml \
-              --profile cpu-inference \
-              ps uniguru-nginx 2>/dev/null || true
-            echo "Last 100 lines of uniguru-nginx logs:"
-            docker logs --tail=100 uniguru-nginx 2>&1 || true
-            exit "\$NGINX_EXIT"
-          fi
-
-          echo "Nginx configuration is valid."
-
-          echo "Waiting for rollback health..."
-
-          # -----------------------------------------------
-          # Rollback health check
-          # -----------------------------------------------
-
-          for i in \$(seq 1 18); do
-
-            API_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-api 2>/dev/null || echo "not-found")
-
-            BRIDGE_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-bridge 2>/dev/null || echo "not-found")
-
-            FRONTEND_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-frontend 2>/dev/null || echo "not-found")
-
-            NGINX_HEALTH=\$(docker inspect \
-              --format='{{.State.Health.Status}}' \
-              uniguru-nginx 2>/dev/null || echo "not-found")
-
-            PUBLIC_HEALTH=0
-            PUBLIC_READY=0
-            PUBLIC_FRONTEND=0
-
-            curl -fsS --max-time 10 \
-              "http://127.0.0.1:\${PUBLIC_PORT}/health" \
-              >/dev/null 2>&1 && PUBLIC_HEALTH=1 || true
-
-            curl -fsS --max-time 10 \
-              "http://127.0.0.1:\${PUBLIC_PORT}/ready" \
-              >/dev/null 2>&1 && PUBLIC_READY=1 || true
-
-            curl -fsS --max-time 10 \
-              "http://127.0.0.1:\${PUBLIC_PORT}/" \
-              >/dev/null 2>&1 && PUBLIC_FRONTEND=1 || true
-
-            echo \
-              "rollback_attempt=\$i api=\$API_HEALTH bridge=\$BRIDGE_HEALTH frontend=\$FRONTEND_HEALTH nginx=\$NGINX_HEALTH health=\$PUBLIC_HEALTH ready=\$PUBLIC_READY frontend_http=\$PUBLIC_FRONTEND"
-
-            if [ "\$API_HEALTH" = "healthy" ] && \
-               [ "\$BRIDGE_HEALTH" = "healthy" ] && \
-               [ "\$FRONTEND_HEALTH" = "healthy" ] && \
-               [ "\$NGINX_HEALTH" = "healthy" ] && \
-               [ "\$PUBLIC_HEALTH" -eq 1 ] && \
-               [ "\$PUBLIC_READY" -eq 1 ] && \
-               [ "\$PUBLIC_FRONTEND" -eq 1 ]; then
-
-              if [ ! -f release_history/RELEASE_HISTORY.md ]; then
-
-                printf '%s\n' \
-                  '# UniGuru Release History' \
-                  '' \
-                  '| Timestamp | Image Tag | Status | Description |' \
-                  '|---|---|---|---|' \
-                  > release_history/RELEASE_HISTORY.md
-
-              fi
-
-              echo \
-                "| \$(date -u '+%Y-%m-%d %H:%M:%S UTC') | \$LAST_GOOD_TAG | ROLLBACK_SUCCESS | Automatic rollback |" \
-                >> release_history/RELEASE_HISTORY.md
-
-              echo "\$LAST_GOOD_TAG" > release_history/LAST_GOOD_TAG
-
-              docker logout || true
-
-              echo "Rollback completed successfully."
-              exit 0
-            fi
-
-            if [ "\$i" -eq 18 ]; then
-
-              docker compose \
-                --env-file .env.production \
-                -f docker-compose.production.yml \
-                -f docker-compose.cpu-inference.yml \
-                --profile cpu-inference \
-                ps
-
-              docker compose \
-                --env-file .env.production \
-                -f docker-compose.production.yml \
-                -f docker-compose.cpu-inference.yml \
-                --profile cpu-inference \
-                logs --tail=100
-
-              echo "Rollback health check failed."
-              exit 1
-            fi
-
-            sleep 10
-
-          done
-
-          EOF
+      - name: Cleanup sensitive deployment files
+        if: always()
+        run: |
+          rm -rf \
+            .env.production \
+            deployment \
+            deployment.tar.gz \
+            deploy-remote.sh \
+            verify-yotta.py
