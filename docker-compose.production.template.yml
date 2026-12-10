@@ -22,7 +22,13 @@ services:
       PYTHONPATH: "/app/backend"
       UNIGURU_ENVIRONMENT: "production"
       UNIGURU_CORS_ORIGINS: "${UNIGURU_CORS_ORIGINS:-https://uni-guru.vercel.app}"
-      UNIGURU_LLM_URL: ${UNIGURU_LLM_URL:-http://uniguru-inference-gateway:8001/v1/chat/completions}
+      UNIGURU_LLM_URL: "${UNIGURU_LLM_URL:?External inference URL required}"
+      UNIGURU_LLM_MODEL: "${UNIGURU_LLM_MODEL:?Model name required}"
+      UNIGURU_LLM_API_KEY: "${UNIGURU_LLM_API_KEY:?Inference API key required}"
+      UNIGURU_LLM_TIMEOUT_SECONDS: "${UNIGURU_LLM_TIMEOUT_SECONDS:-180}"
+      UNIGURU_LLM_READ_TIMEOUT: "${UNIGURU_LLM_READ_TIMEOUT:-180}"
+      UNIGURU_LLM_CONNECT_TIMEOUT: "${UNIGURU_LLM_CONNECT_TIMEOUT:-10}"
+      UNIGURU_MAX_NEW_TOKENS: "${UNIGURU_MAX_NEW_TOKENS:-1024}"
 
     expose:
       - "8000"
